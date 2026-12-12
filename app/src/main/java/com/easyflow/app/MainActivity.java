@@ -527,7 +527,6 @@ public class MainActivity extends Activity {
 
   private Transformer transformer;
   private File currentOut;
-  private final List<File> tempFiles = new ArrayList<>();
   private boolean exporting = false;
   private boolean overlayFinished = false;
   private long exportStart;
@@ -993,7 +992,6 @@ public class MainActivity extends Activity {
       exporting = false;
       if (transformer != null) transformer.cancel();
       if (currentOut != null) currentOut.delete();
-      cleanupTemp();
       status.setText("Export cancelled.");
     }
     overlay.setVisibility(View.GONE);
@@ -1236,105 +1234,16 @@ public class MainActivity extends Activity {
 
     // Free the video player so the phone's encoder has room to start.
     releasePlayer();
-    cleanupTemp();
     adjustNote = "";
     showOverlayExporting(summary);
     exportStart = System.currentTimeMillis();
     startExport(height, fps, bitrate, label, 0);
   }
 
-  private long totalMs() {
-    long total = 0;
-    for (Clip c : clips) total += (long) (c.durationMs() / c.speed);
-    return total;
-  }
-
-  private void cleanupTemp() {
-    for (File f : tempFiles) f.delete();
-    tempFiles.clear();
-  }
-
-  // One clip with all its effects (speed, pitch, volume, frame rate, size)
-  private EditedMediaItem buildItem(Clip clip, float fps, boolean useFps, int height) {
-    List<Effect> videoEffects = new ArrayList<>();
-    List<AudioProcessor> audioEffects = new ArrayList<>();
-
-    if (!clip.isImage) {
-      if (clip.speed != 1f) {
-        android.util.Pair<AudioProcessor, Effect> pair =
-            Effects.createExperimentalSpeedChangingEffect(new ConstantSpeed(clip.speed));
-        audioEffects.add(pair.first);
-        videoEffects.add(pair.second);
-      }
-      if (clip.pitch != 1f) {
-        SonicAudioProcessor pitchProcessor = new SonicAudioProcessor();
-        pitchProcessor.setPitch(clip.pitch);
-        audioEffects.add(pitchProcessor);
-      }
-      if (clip.volume != 1f) {
-        ChannelMixingAudioProcessor mixer = new ChannelMixingAudioProcessor();
-        mixer.putChannelMixingMatrix(ChannelMixingMatrix.create(1, 1).scaleBy(clip.volume));
-        mixer.putChannelMixingMatrix(ChannelMixingMatrix.create(2, 2).scaleBy(clip.volume));
-        audioEffects.add(mixer);
-      }
-    }
-    if (fps > 0 && useFps) videoEffects.add(FrameDropEffect.createDefaultFrameDropEffect(fps));
-    if (height > 0) videoEffects.add(Presentation.createForHeight(height));
-
-    EditedMediaItem.Builder eb = new EditedMediaItem.Builder(clip.item());
-    if (clip.isImage) {
-      eb.setDurationUs(clip.durationMs() * 1000L);
-      eb.setFrameRate(30);
-    }
-    if (!videoEffects.isEmpty() || !audioEffects.isEmpty()) {
-      eb.setEffects(new Effects(audioEffects, videoEffects));
-    }
-    return eb.build();
-  }
-
-  // The video items, plus the music track under them if there is one
-  private Composition buildComposition(List<EditedMediaItem> items, long totalMillis) {
-    EditedMediaItemSequence videoSequence = new EditedMediaItemSequence(items);
-    if (musicUri == null) {
-      return new Composition.Builder(videoSequence).build();
-    }
-    MediaItem.Builder mb = new MediaItem.Builder().setUri(musicUri);
-    mb.setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
-        .setStartPositionMs(0)
-        .setEndPositionMs(Math.max(1000, totalMillis))
-        .build());
-    EditedMediaItem.Builder musicItem = new EditedMediaItem.Builder(mb.build());
-    musicItem.setRemoveVideo(true);
-    float mv = VOLUME_VALUES[musicVolSpinner.getSelectedItemPosition()];
-    if (mv != 1f) {
-      List<AudioProcessor> musicEffects = new ArrayList<>();
-      ChannelMixingAudioProcessor musicMixer = new ChannelMixingAudioProcessor();
-      musicMixer.putChannelMixingMatrix(ChannelMixingMatrix.create(1, 1).scaleBy(mv));
-      musicMixer.putChannelMixingMatrix(ChannelMixingMatrix.create(2, 2).scaleBy(mv));
-      musicEffects.add(musicMixer);
-      musicItem.setEffects(new Effects(musicEffects, new ArrayList<Effect>()));
-    }
-    EditedMediaItemSequence musicSequence = new EditedMediaItemSequence(
-        java.util.Collections.singletonList(musicItem.build()));
-    return new Composition.Builder(videoSequence, musicSequence).build();
-  }
-
-  private DefaultEncoderFactory buildEncoder(boolean fallback, int bitrate, boolean cbr) {
-    DefaultEncoderFactory.Builder ef = new DefaultEncoderFactory.Builder(this)
-        .setEnableFallback(fallback);
-    if (bitrate > 0) {
-      VideoEncoderSettings.Builder vb = new VideoEncoderSettings.Builder().setBitrate(bitrate);
-      if (cbr) vb.setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
-      ef.setRequestedVideoEncoderSettings(vb.build());
-    }
-    return ef.build();
-  }
-
   // attempt 0: exactly what you asked for
   // attempt 1: same, but without the fixed-bitrate mode
   // attempt 2: let the phone pick the nearest bitrate/size it accepts
   // attempt 3: also leave the frame rate unchanged
-  // If the export gets stuck, safe mode renders clip by clip and joins them.
   private void startExport(final int height, final float fps, final int bitrate,
                            final String label, final int attempt) {
     currentOut = new File(getCacheDir(), "project_" + System.currentTimeMillis() + ".mp4");
@@ -1346,12 +1255,82 @@ public class MainActivity extends Activity {
     final boolean useFps = attempt < 3;
 
     List<EditedMediaItem> items = new ArrayList<>();
-    for (Clip clip : clips) items.add(buildItem(clip, fps, useFps, height));
-    Composition composition = buildComposition(items, totalMs());
+    for (Clip clip : clips) {
+      List<Effect> videoEffects = new ArrayList<>();
+      List<AudioProcessor> audioEffects = new ArrayList<>();
+
+      if (!clip.isImage) {
+        if (clip.speed != 1f) {
+          android.util.Pair<AudioProcessor, Effect> pair =
+              Effects.createExperimentalSpeedChangingEffect(new ConstantSpeed(clip.speed));
+          audioEffects.add(pair.first);
+          videoEffects.add(pair.second);
+        }
+        if (clip.pitch != 1f) {
+          SonicAudioProcessor pitchProcessor = new SonicAudioProcessor();
+          pitchProcessor.setPitch(clip.pitch);
+          audioEffects.add(pitchProcessor);
+        }
+        if (clip.volume != 1f) {
+          ChannelMixingAudioProcessor mixer = new ChannelMixingAudioProcessor();
+          mixer.putChannelMixingMatrix(ChannelMixingMatrix.create(1, 1).scaleBy(clip.volume));
+          mixer.putChannelMixingMatrix(ChannelMixingMatrix.create(2, 2).scaleBy(clip.volume));
+          audioEffects.add(mixer);
+        }
+      }
+      if (fps > 0 && useFps) videoEffects.add(FrameDropEffect.createDefaultFrameDropEffect(fps));
+      if (height > 0) videoEffects.add(Presentation.createForHeight(height));
+
+      EditedMediaItem.Builder eb = new EditedMediaItem.Builder(clip.item());
+      if (clip.isImage) {
+        eb.setDurationUs(clip.durationMs() * 1000L);
+        eb.setFrameRate(30);
+      }
+      if (!videoEffects.isEmpty() || !audioEffects.isEmpty()) {
+        eb.setEffects(new Effects(audioEffects, videoEffects));
+      }
+      items.add(eb.build());
+    }
+
+    EditedMediaItemSequence videoSequence = new EditedMediaItemSequence(items);
+    Composition composition;
+    if (musicUri != null) {
+      long totalMs = 0;
+      for (Clip cl : clips) totalMs += (long) (cl.durationMs() / cl.speed);
+      MediaItem.Builder mb = new MediaItem.Builder().setUri(musicUri);
+      mb.setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
+          .setStartPositionMs(0)
+          .setEndPositionMs(Math.max(1000, totalMs))
+          .build());
+      EditedMediaItem.Builder musicItem = new EditedMediaItem.Builder(mb.build());
+      musicItem.setRemoveVideo(true);
+      float mv = VOLUME_VALUES[musicVolSpinner.getSelectedItemPosition()];
+      if (mv != 1f) {
+        List<AudioProcessor> musicEffects = new ArrayList<>();
+        ChannelMixingAudioProcessor musicMixer = new ChannelMixingAudioProcessor();
+        musicMixer.putChannelMixingMatrix(ChannelMixingMatrix.create(1, 1).scaleBy(mv));
+        musicMixer.putChannelMixingMatrix(ChannelMixingMatrix.create(2, 2).scaleBy(mv));
+        musicEffects.add(musicMixer);
+        musicItem.setEffects(new Effects(musicEffects, new ArrayList<Effect>()));
+      }
+      EditedMediaItemSequence musicSequence = new EditedMediaItemSequence(
+          java.util.Collections.singletonList(musicItem.build()));
+      composition = new Composition.Builder(videoSequence, musicSequence).build();
+    } else {
+      composition = new Composition.Builder(videoSequence).build();
+    }
+
+    DefaultEncoderFactory.Builder ef = new DefaultEncoderFactory.Builder(this)
+        .setEnableFallback(fallback);
+    if (useBitrate > 0) {
+      VideoEncoderSettings.Builder vb = new VideoEncoderSettings.Builder().setBitrate(useBitrate);
+      if (cbr) vb.setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
+      ef.setRequestedVideoEncoderSettings(vb.build());
+    }
 
     transformer = new Transformer.Builder(this)
-        .setEncoderFactory(buildEncoder(fallback, useBitrate, cbr))
-        .setMaxDelayBetweenMuxerSamplesMs(30000)
+        .setEncoderFactory(ef.build())
+        .setMaxDelayBetweenMuxerSamplesMs(60000)
         .addListener(new Transformer.Listener() {
           @Override
           public void onCompleted(Composition c, ExportResult result) {
@@ -1363,11 +1342,6 @@ public class MainActivity extends Activity {
           public void onError(Composition c, ExportResult result, ExportException e) {
             out.delete();
             String code = e.getErrorCodeName();
-            if (code.contains("MUXING_TIMEOUT")) {
-              adjustNote += "- The export got stuck, so clips were rendered one by one (safe mode)\n";
-              startSafeExport(height, fps, bitrate, label);
-              return;
-            }
             boolean retryable = code.contains("FORMAT_UNSUPPORTED") || code.contains("INIT_FAILED");
             if (retryable && attempt < 3) {
               if (attempt == 1) adjustNote += "- Bitrate set to automatic\n";
@@ -1386,90 +1360,6 @@ public class MainActivity extends Activity {
     handler.removeCallbacks(poll);
     handler.post(poll);
     transformer.start(composition, out.getAbsolutePath());
-  }
-
-  // ---------- Safe mode: one clip at a time, then join ----------
-  private void startSafeExport(final int height, final float fps, final int bitrate,
-                               final String label) {
-    cleanupTemp();
-    renderNext(0, height, fps, bitrate, label);
-  }
-
-  private void renderNext(final int index, final int height, final float fps,
-                          final int bitrate, final String label) {
-    if (index >= clips.size()) {
-      joinRendered(bitrate, label);
-      return;
-    }
-    final File part = new File(getCacheDir(),
-        "part_" + index + "_" + System.currentTimeMillis() + ".mp4");
-    tempFiles.add(part);
-    ovDetail.setText("Safe mode: rendering clip " + (index + 1) + " of " + clips.size() + "...");
-
-    EditedMediaItem item = buildItem(clips.get(index), fps, true, height);
-    Composition comp = new Composition.Builder(
-        new EditedMediaItemSequence(java.util.Collections.singletonList(item))).build();
-
-    transformer = new Transformer.Builder(this)
-        .setEncoderFactory(buildEncoder(true, bitrate, false))
-        .setMaxDelayBetweenMuxerSamplesMs(60000)
-        .addListener(new Transformer.Listener() {
-          @Override
-          public void onCompleted(Composition c, ExportResult result) {
-            renderNext(index + 1, height, fps, bitrate, label);
-          }
-
-          @Override
-          public void onError(Composition c, ExportResult result, ExportException e) {
-            cleanupTemp();
-            showOverlayError("Safe mode failed on clip " + (index + 1) + ".\n\n"
-                + friendlyError(e, label));
-          }
-        })
-        .build();
-
-    exporting = true;
-    handler.removeCallbacks(poll);
-    handler.post(poll);
-    transformer.start(comp, part.getAbsolutePath());
-  }
-
-  private void joinRendered(final int bitrate, final String label) {
-    ovDetail.setText("Safe mode: joining the clips...");
-    currentOut = new File(getCacheDir(), "project_" + System.currentTimeMillis() + ".mp4");
-    final File out = currentOut;
-
-    List<EditedMediaItem> items = new ArrayList<>();
-    for (File f : tempFiles) {
-      items.add(new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(f))).build());
-    }
-    Composition comp = buildComposition(items, totalMs());
-
-    transformer = new Transformer.Builder(this)
-        .setEncoderFactory(buildEncoder(true, bitrate, false))
-        .setMaxDelayBetweenMuxerSamplesMs(60000)
-        .addListener(new Transformer.Listener() {
-          @Override
-          public void onCompleted(Composition c, ExportResult result) {
-            exporting = false;
-            cleanupTemp();
-            saveToGallery(out, sizeOf(out), describe(result));
-          }
-
-          @Override
-          public void onError(Composition c, ExportResult result, ExportException e) {
-            out.delete();
-            cleanupTemp();
-            showOverlayError("Safe mode failed while joining the clips.\n\n"
-                + friendlyError(e, label));
-          }
-        })
-        .build();
-
-    exporting = true;
-    handler.removeCallbacks(poll);
-    handler.post(poll);
-    transformer.start(comp, out.getAbsolutePath());
   }
 
   private String describe(ExportResult r) {
@@ -1558,7 +1448,6 @@ public class MainActivity extends Activity {
     exporting = false;
     handler.removeCallbacksAndMessages(null);
     if (transformer != null) transformer.cancel();
-    cleanupTemp();
     if (player != null) player.release();
   }
 }
