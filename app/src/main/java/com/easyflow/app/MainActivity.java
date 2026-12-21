@@ -181,7 +181,7 @@ public class MainActivity extends Activity {
     }
   }
 
-  // ---------- Timeline with video thumbnails ----------
+  // ---------- Timeline with video thumbnails and a playhead ----------
   static class FilmstripView extends View {
     interface Listener {
       void onSelect(int index);
@@ -194,14 +194,18 @@ public class MainActivity extends Activity {
     private final Paint shade = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint playheadPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final RectF rect = new RectF();
     private final RectF dstRect = new RectF();
     private final android.graphics.Rect srcRect = new android.graphics.Rect();
     private final Path shape = new Path();
+    private final Path triangle = new Path();
     private final float d;
     private final List<Clip> data = new ArrayList<>();
     private int selected = -1;
+    private int phClip = -1;
+    private float phFrac = 0f;
     private Listener listener;
 
     private final LruCache<String, Bitmap> cache = new LruCache<>(120);
@@ -218,13 +222,14 @@ public class MainActivity extends Activity {
       tick.setStrokeWidth(1f * d);
       basePaint.setColor(Color.parseColor("#673AB7"));
       tint.setColor(Color.argb(80, 103, 58, 183));
-      shade.setColor(Color.argb(120, 0, 0, 0));
+      shade.setColor(Color.argb(130, 0, 0, 0));
       outline.setStyle(Paint.Style.STROKE);
-      outline.setStrokeWidth(2f * d);
+      outline.setStrokeWidth(1.5f * d);
       outline.setColor(Color.WHITE);
       label.setColor(Color.WHITE);
-      label.setTextSize(9f * d);
+      label.setTextSize(8f * d);
       label.setTypeface(Typeface.DEFAULT_BOLD);
+      playheadPaint.setColor(Color.WHITE);
     }
 
     void setListener(Listener l) {
@@ -239,6 +244,22 @@ public class MainActivity extends Activity {
       invalidate();
     }
 
+    // clipIndex -1 hides the playhead. frac is 0..1 inside that clip.
+    void setPlayhead(int clipIndex, float frac) {
+      float f = Math.max(0f, Math.min(1f, frac));
+      if (clipIndex == phClip && Math.abs(f - phFrac) < 0.002f) return;
+      phClip = clipIndex;
+      phFrac = f;
+      invalidate();
+    }
+
+    float playheadX() {
+      if (phClip < 0 || phClip >= data.size()) return -1f;
+      float left = 8f * d;
+      for (int i = 0; i < phClip; i++) left += widthOf(data.get(i)) + 3f * d;
+      return left + phFrac * widthOf(data.get(phClip));
+    }
+
     private float widthOf(Clip c) {
       float sec = (c.durationMs() / c.speed) / 1000f;
       return Math.max(56f * d, sec * 40f * d);
@@ -249,7 +270,7 @@ public class MainActivity extends Activity {
       float total = 24f * d;
       for (Clip c : data) total += widthOf(c) + 3f * d;
       int minW = getResources().getDisplayMetrics().widthPixels;
-      setMeasuredDimension((int) Math.max(total, minW), (int) (60f * d));
+      setMeasuredDimension((int) Math.max(total, minW), (int) (40f * d));
     }
 
     private String num(float v) {
@@ -260,30 +281,41 @@ public class MainActivity extends Activity {
     protected void onDraw(Canvas canvas) {
       canvas.drawRect(0, 0, getWidth(), getHeight(), bg);
       for (float tx = 8f * d; tx < getWidth(); tx += 40f * d) {
-        canvas.drawLine(tx, 0, tx, 6f * d, tick);
+        canvas.drawLine(tx, 0, tx, 5f * d, tick);
       }
       float left = 8f * d;
       for (int i = 0; i < data.size(); i++) {
         Clip c = data.get(i);
         float w = widthOf(c);
-        rect.set(left, 10f * d, left + w, getHeight() - 4f * d);
+        rect.set(left, 9f * d, left + w, getHeight() - 3f * d);
 
         shape.reset();
-        shape.addRoundRect(rect, 5f * d, 5f * d, Path.Direction.CW);
+        shape.addRoundRect(rect, 4f * d, 4f * d, Path.Direction.CW);
         canvas.save();
         canvas.clipPath(shape);
         canvas.drawRect(rect, basePaint);
         drawThumbs(canvas, c, rect);
         canvas.drawRect(rect, tint);
-        canvas.drawRect(rect.left, rect.top, rect.right, rect.top + 14f * d, shade);
+        canvas.drawRect(rect.left, rect.top, rect.right, rect.top + 11f * d, shade);
         String text = (i + 1) + "  "
             + String.format(java.util.Locale.US, "%.1fs", (c.durationMs() / c.speed) / 1000f);
         if (!c.isImage) text += "  " + num(c.speed) + "x  " + Math.round(c.volume * 100) + "%";
-        canvas.drawText(text, rect.left + 5f * d, rect.top + 11f * d, label);
+        canvas.drawText(text, rect.left + 4f * d, rect.top + 9f * d, label);
         canvas.restore();
 
-        if (i == selected) canvas.drawRoundRect(rect, 5f * d, 5f * d, outline);
+        if (i == selected) canvas.drawRoundRect(rect, 4f * d, 4f * d, outline);
         left += w + 3f * d;
+      }
+
+      float px = playheadX();
+      if (px >= 0) {
+        canvas.drawRect(px - 1f * d, 0, px + 1f * d, getHeight(), playheadPaint);
+        triangle.reset();
+        triangle.moveTo(px - 5f * d, 0);
+        triangle.lineTo(px + 5f * d, 0);
+        triangle.lineTo(px, 7f * d);
+        triangle.close();
+        canvas.drawPath(triangle, playheadPaint);
       }
     }
 
@@ -430,7 +462,7 @@ public class MainActivity extends Activity {
       setBackgroundColor(Color.parseColor("#141230"));
       barPaint.setColor(Color.parseColor("#5E548E"));
       textPaint.setColor(Color.WHITE);
-      textPaint.setTextSize(9f * d);
+      textPaint.setTextSize(8f * d);
       textPaint.setTypeface(Typeface.DEFAULT_BOLD);
     }
 
@@ -455,7 +487,7 @@ public class MainActivity extends Activity {
     protected void onMeasure(int w, int h) {
       float total = 24f * d + clipsWidth();
       int minW = getResources().getDisplayMetrics().widthPixels;
-      int height = name.isEmpty() ? 0 : (int) (26f * d);
+      int height = name.isEmpty() ? 0 : (int) (20f * d);
       setMeasuredDimension((int) Math.max(total, minW), height);
     }
 
@@ -463,11 +495,11 @@ public class MainActivity extends Activity {
     protected void onDraw(Canvas canvas) {
       if (name.isEmpty()) return;
       float right = data.isEmpty() ? 8f * d + 140f * d : 8f * d + clipsWidth() - 3f * d;
-      bar.set(8f * d, 3f * d, right, getHeight() - 3f * d);
-      canvas.drawRoundRect(bar, 5f * d, 5f * d, barPaint);
+      bar.set(8f * d, 2f * d, right, getHeight() - 2f * d);
+      canvas.drawRoundRect(bar, 4f * d, 4f * d, barPaint);
       canvas.save();
       canvas.clipRect(bar);
-      canvas.drawText("Music: " + name, bar.left + 6f * d, bar.centerY() + 3.5f * d, textPaint);
+      canvas.drawText("Music: " + name, bar.left + 5f * d, bar.centerY() + 3f * d, textPaint);
       canvas.restore();
     }
   }
@@ -511,6 +543,8 @@ public class MainActivity extends Activity {
   private Uri loadedUri;      // the video currently loaded in the player
   private boolean previewIsImage = false;
   private boolean seeking = false;
+  private boolean sequenceMode = false;                  // true while "Play all" is active
+  private final List<Integer> seqMap = new ArrayList<>(); // player item index -> clip index
   private long startMs = 0;
   private long endMs = 0;
   private final List<Clip> clips = new ArrayList<>();
@@ -520,6 +554,7 @@ public class MainActivity extends Activity {
 
   private FilmstripView timeline;
   private MusicLaneView musicLane;
+  private android.widget.HorizontalScrollView tlScroll;
   private TextView timelineInfo;
   private int selectedClip = -1;
   private Uri musicUri;
@@ -527,6 +562,7 @@ public class MainActivity extends Activity {
 
   private Transformer transformer;
   private File currentOut;
+  private final List<File> tempFiles = new ArrayList<>();
   private boolean exporting = false;
   private boolean overlayFinished = false;
   private long exportStart;
@@ -556,11 +592,32 @@ public class MainActivity extends Activity {
     }
   };
 
-  // Keeps the seek bar and time readout up to date
+  // Keeps the seek bar, time readout and playhead up to date
   private final Runnable ticker = new Runnable() {
     @Override
     public void run() {
-      if (player != null && !previewIsImage) {
+      if (player != null && sequenceMode) {
+        long total = sequenceTotalMs();
+        int idx = player.getCurrentMediaItemIndex();
+        long elapsed = 0;
+        for (int k = 0; k < idx && k < seqMap.size(); k++) {
+          int ci = seqMap.get(k);
+          if (ci < clips.size()) elapsed += clipTlMs(clips.get(ci));
+        }
+        if (idx >= 0 && idx < seqMap.size() && seqMap.get(idx) < clips.size()) {
+          Clip cur = clips.get(seqMap.get(idx));
+          long pos = Math.max(0, player.getCurrentPosition());
+          elapsed += (long) (pos / cur.speed);
+          timeline.setPlayhead(seqMap.get(idx),
+              cur.durationMs() > 0 ? (float) pos / cur.durationMs() : 0f);
+          followPlayhead();
+        }
+        if (total > 0) {
+          if (!seeking) seekBar.setProgress((int) Math.min(1000, elapsed * 1000 / total));
+          timeText.setText("All: " + fmt(elapsed) + " / " + fmt(total));
+        }
+        playBtn.setText(player.isPlaying() ? "Pause" : "Play");
+      } else if (player != null && !previewIsImage) {
         long dur = player.getDuration();
         long pos = player.getCurrentPosition();
         if (dur > 0) {
@@ -568,8 +625,19 @@ public class MainActivity extends Activity {
           timeText.setText(fmt(pos) + " / " + fmt(dur));
         }
         playBtn.setText(player.isPlaying() ? "Pause" : "Play");
+        if (selectedClip >= 0 && selectedClip < clips.size()) {
+          Clip sc = clips.get(selectedClip);
+          if (!sc.isImage && sc.uri.equals(loadedUri) && sc.durationMs() > 0) {
+            timeline.setPlayhead(selectedClip, (float) (pos - sc.srcStart) / sc.durationMs());
+          } else {
+            timeline.setPlayhead(-1, 0f);
+          }
+        } else {
+          timeline.setPlayhead(-1, 0f);
+        }
       } else {
         playBtn.setText("Play");
+        timeline.setPlayhead(-1, 0f);
       }
       handler.postDelayed(this, 100);
     }
@@ -621,7 +689,12 @@ public class MainActivity extends Activity {
     seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
       @Override
       public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
-        if (fromUser && player != null && !previewIsImage) {
+        if (!fromUser || player == null) return;
+        if (sequenceMode) {
+          seekSequence(sequenceTotalMs() * p / 1000);
+          return;
+        }
+        if (!previewIsImage) {
           long dur = player.getDuration();
           if (dur > 0) player.seekTo(dur * p / 1000);
         }
@@ -646,9 +719,12 @@ public class MainActivity extends Activity {
     playBtn.setText("Play");
     Button setEnd = new Button(this);
     setEnd.setText("Set end");
+    Button playAllBtn = new Button(this);
+    playAllBtn.setText("Play all");
     row.addView(setStart, half());
     row.addView(playBtn, half());
     row.addView(setEnd, half());
+    row.addView(playAllBtn, half());
     root.addView(row, wrap());
 
     status = new TextView(this);
@@ -673,7 +749,7 @@ public class MainActivity extends Activity {
     tlColumn.setOrientation(LinearLayout.VERTICAL);
     tlColumn.addView(timeline);
     tlColumn.addView(musicLane);
-    android.widget.HorizontalScrollView tlScroll = new android.widget.HorizontalScrollView(this);
+    tlScroll = new android.widget.HorizontalScrollView(this);
     tlScroll.setHorizontalScrollBarEnabled(false);
     tlScroll.addView(tlColumn);
     root.addView(tlScroll, wrap());
@@ -800,12 +876,21 @@ public class MainActivity extends Activity {
       if (player.isPlaying()) {
         player.pause();
       } else {
-        if (player.getPlaybackState() == Player.STATE_ENDED) player.seekTo(0);
+        if (player.getPlaybackState() == Player.STATE_ENDED) {
+          if (sequenceMode) player.seekTo(0, 0);
+          else player.seekTo(0);
+        }
         player.play();
       }
     });
 
+    playAllBtn.setOnClickListener(v -> playAll());
+
     setStart.setOnClickListener(v -> {
+      if (sequenceMode) {
+        status.setText("Tap a clip in the timeline to trim it.");
+        return;
+      }
       if (player == null || previewIsImage) return;
       startMs = player.getCurrentPosition();
       if (endMs <= startMs) endMs = player.getDuration();
@@ -813,6 +898,10 @@ public class MainActivity extends Activity {
     });
 
     setEnd.setOnClickListener(v -> {
+      if (sequenceMode) {
+        status.setText("Tap a clip in the timeline to trim it.");
+        return;
+      }
       if (player == null || previewIsImage) return;
       endMs = player.getCurrentPosition();
       showTimes();
@@ -821,6 +910,7 @@ public class MainActivity extends Activity {
     addClip.setOnClickListener(v -> addCurrentClip());
 
     clear.setOnClickListener(v -> {
+      exitSequence();
       clips.clear();
       selectedClip = -1;
       refreshTimeline();
@@ -829,6 +919,7 @@ public class MainActivity extends Activity {
 
     moveLeft.setOnClickListener(v -> {
       if (selectedClip > 0) {
+        exitSequence();
         java.util.Collections.swap(clips, selectedClip, selectedClip - 1);
         selectedClip--;
         refreshTimeline();
@@ -836,6 +927,7 @@ public class MainActivity extends Activity {
     });
     moveRight.setOnClickListener(v -> {
       if (selectedClip >= 0 && selectedClip < clips.size() - 1) {
+        exitSequence();
         java.util.Collections.swap(clips, selectedClip, selectedClip + 1);
         selectedClip++;
         refreshTimeline();
@@ -843,6 +935,7 @@ public class MainActivity extends Activity {
     });
     deleteClip.setOnClickListener(v -> {
       if (selectedClip >= 0 && selectedClip < clips.size()) {
+        exitSequence();
         clips.remove(selectedClip);
         selectedClip = -1;
         refreshTimeline();
@@ -992,6 +1085,7 @@ public class MainActivity extends Activity {
       exporting = false;
       if (transformer != null) transformer.cancel();
       if (currentOut != null) currentOut.delete();
+      cleanupTemp();
       status.setText("Export cancelled.");
     }
     overlay.setVisibility(View.GONE);
@@ -1078,7 +1172,20 @@ public class MainActivity extends Activity {
     }
   }
 
+  private void ensurePlayer() {
+    if (player != null) return;
+    player = new ExoPlayer.Builder(this).build();
+    playerView.setPlayer(player);
+    player.addListener(new Player.Listener() {
+      @Override
+      public void onMediaItemTransition(MediaItem mediaItem, int reason) {
+        if (sequenceMode) applySequenceParams();
+      }
+    });
+  }
+
   private void showImage(Uri uri) {
+    sequenceMode = false;
     if (player != null) player.pause();
     previewIsImage = true;
     imageView.setImageURI(uri);
@@ -1087,12 +1194,10 @@ public class MainActivity extends Activity {
   }
 
   private void loadVideo(Uri uri, boolean autoplay) {
+    sequenceMode = false;
     previewIsImage = false;
     imageView.setVisibility(View.GONE);
-    if (player == null) {
-      player = new ExoPlayer.Builder(this).build();
-      playerView.setPlayer(player);
-    }
+    ensurePlayer();
     player.setMediaItem(MediaItem.fromUri(uri));
     player.prepare();
     loadedUri = uri;
@@ -1103,12 +1208,112 @@ public class MainActivity extends Activity {
   // Preview speed, pitch and volume follow the dropdowns
   private void applyPreviewParams() {
     if (player == null) return;
+    if (sequenceMode) {
+      applySequenceParams();
+      return;
+    }
     float sp = SPEED_VALUES[speedSpinner.getSelectedItemPosition()];
     float pv = PITCH_VALUES[pitchSpinner.getSelectedItemPosition()];
     float pitch = pv < 0 ? sp : pv;
     pitch = Math.max(0.1f, Math.min(8f, pitch));
     player.setPlaybackParameters(new PlaybackParameters(sp, pitch));
     player.setVolume(Math.min(1f, VOLUME_VALUES[volumeSpinner.getSelectedItemPosition()]));
+  }
+
+  // ---------- Play all: the whole timeline in order ----------
+  private long clipTlMs(Clip c) {
+    return (long) (c.durationMs() / c.speed);
+  }
+
+  private long sequenceTotalMs() {
+    long total = 0;
+    for (int ci : seqMap) {
+      if (ci < clips.size()) total += clipTlMs(clips.get(ci));
+    }
+    return total;
+  }
+
+  private void playAll() {
+    if (clips.isEmpty()) {
+      status.setText("Add some clips first.");
+      return;
+    }
+    List<MediaItem> items = new ArrayList<>();
+    seqMap.clear();
+    int skipped = 0;
+    for (int i = 0; i < clips.size(); i++) {
+      Clip c = clips.get(i);
+      if (c.isImage) {
+        skipped++;
+        continue;
+      }
+      items.add(c.item());
+      seqMap.add(i);
+    }
+    if (items.isEmpty()) {
+      status.setText("Only images in the timeline. Add a video clip to play.");
+      return;
+    }
+    previewIsImage = false;
+    imageView.setVisibility(View.GONE);
+    ensurePlayer();
+    sequenceMode = true;
+    loadedUri = null;
+    player.setMediaItems(items);
+    player.prepare();
+    player.seekTo(0, 0);
+    applySequenceParams();
+    player.play();
+    status.setText("Playing the whole timeline."
+        + (skipped > 0 ? " Images are skipped in the preview for now (they still export)." : ""));
+  }
+
+  private void applySequenceParams() {
+    if (player == null || !sequenceMode) return;
+    int idx = player.getCurrentMediaItemIndex();
+    if (idx < 0 || idx >= seqMap.size()) return;
+    int ci = seqMap.get(idx);
+    if (ci >= clips.size()) return;
+    Clip c = clips.get(ci);
+    float pitch = Math.max(0.1f, Math.min(8f, c.pitch));
+    player.setPlaybackParameters(new PlaybackParameters(c.speed, pitch));
+    player.setVolume(Math.min(1f, c.volume));
+  }
+
+  private void seekSequence(long tlMs) {
+    if (player == null) return;
+    long acc = 0;
+    for (int k = 0; k < seqMap.size(); k++) {
+      int ci = seqMap.get(k);
+      if (ci >= clips.size()) break;
+      Clip c = clips.get(ci);
+      long dur = clipTlMs(c);
+      if (tlMs < acc + dur || k == seqMap.size() - 1) {
+        long within = (long) ((tlMs - acc) * c.speed);
+        within = Math.max(0, Math.min(c.durationMs() - 1, within));
+        player.seekTo(k, within);
+        return;
+      }
+      acc += dur;
+    }
+  }
+
+  private void exitSequence() {
+    if (sequenceMode) {
+      sequenceMode = false;
+      if (player != null) player.pause();
+    }
+  }
+
+  private void followPlayhead() {
+    if (player == null || !player.isPlaying()) return;
+    float x = timeline.playheadX();
+    if (x < 0) return;
+    int w = getResources().getDisplayMetrics().widthPixels;
+    int sx = tlScroll.getScrollX();
+    if (x < sx + w * 0.15f || x > sx + w * 0.85f) {
+      tlScroll.smoothScrollTo((int) Math.max(0, x - w * 0.3f), 0);
+    }
   }
 
   // Tapping a block in the timeline shows that clip in the preview
@@ -1133,6 +1338,7 @@ public class MainActivity extends Activity {
   }
 
   private void releasePlayer() {
+    sequenceMode = false;
     if (player != null) {
       playerView.setPlayer(null);
       player.release();
@@ -1152,6 +1358,7 @@ public class MainActivity extends Activity {
       status.setText("Pick a video or image first");
       return;
     }
+    exitSequence();
     int sp = speedSpinner.getSelectedItemPosition();
     int vp = volumeSpinner.getSelectedItemPosition();
     int pp = pitchSpinner.getSelectedItemPosition();
@@ -1193,7 +1400,7 @@ public class MainActivity extends Activity {
       status.setText("Images can't be split.");
       return;
     }
-    if (player == null || previewIsImage || !c.uri.equals(loadedUri)) {
+    if (sequenceMode || player == null || previewIsImage || !c.uri.equals(loadedUri)) {
       status.setText("Tap the clip again so its video loads in the preview, then drag to the split point.");
       return;
     }
@@ -1234,16 +1441,105 @@ public class MainActivity extends Activity {
 
     // Free the video player so the phone's encoder has room to start.
     releasePlayer();
+    cleanupTemp();
     adjustNote = "";
     showOverlayExporting(summary);
     exportStart = System.currentTimeMillis();
     startExport(height, fps, bitrate, label, 0);
   }
 
+  private long totalMs() {
+    long total = 0;
+    for (Clip c : clips) total += (long) (c.durationMs() / c.speed);
+    return total;
+  }
+
+  private void cleanupTemp() {
+    for (File f : tempFiles) f.delete();
+    tempFiles.clear();
+  }
+
+  // One clip with all its effects (speed, pitch, volume, frame rate, size)
+  private EditedMediaItem buildItem(Clip clip, float fps, boolean useFps, int height) {
+    List<Effect> videoEffects = new ArrayList<>();
+    List<AudioProcessor> audioEffects = new ArrayList<>();
+
+    if (!clip.isImage) {
+      if (clip.speed != 1f) {
+        android.util.Pair<AudioProcessor, Effect> pair =
+            Effects.createExperimentalSpeedChangingEffect(new ConstantSpeed(clip.speed));
+        audioEffects.add(pair.first);
+        videoEffects.add(pair.second);
+      }
+      if (clip.pitch != 1f) {
+        SonicAudioProcessor pitchProcessor = new SonicAudioProcessor();
+        pitchProcessor.setPitch(clip.pitch);
+        audioEffects.add(pitchProcessor);
+      }
+      if (clip.volume != 1f) {
+        ChannelMixingAudioProcessor mixer = new ChannelMixingAudioProcessor();
+        mixer.putChannelMixingMatrix(ChannelMixingMatrix.create(1, 1).scaleBy(clip.volume));
+        mixer.putChannelMixingMatrix(ChannelMixingMatrix.create(2, 2).scaleBy(clip.volume));
+        audioEffects.add(mixer);
+      }
+    }
+    if (fps > 0 && useFps) videoEffects.add(FrameDropEffect.createDefaultFrameDropEffect(fps));
+    if (height > 0) videoEffects.add(Presentation.createForHeight(height));
+
+    EditedMediaItem.Builder eb = new EditedMediaItem.Builder(clip.item());
+    if (clip.isImage) {
+      eb.setDurationUs(clip.durationMs() * 1000L);
+      eb.setFrameRate(30);
+    }
+    if (!videoEffects.isEmpty() || !audioEffects.isEmpty()) {
+      eb.setEffects(new Effects(audioEffects, videoEffects));
+    }
+    return eb.build();
+  }
+
+  // The video items, plus the music track under them if there is one
+  private Composition buildComposition(List<EditedMediaItem> items, long totalMillis) {
+    EditedMediaItemSequence videoSequence = new EditedMediaItemSequence(items);
+    if (musicUri == null) {
+      return new Composition.Builder(videoSequence).build();
+    }
+    MediaItem.Builder mb = new MediaItem.Builder().setUri(musicUri);
+    mb.setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
+        .setStartPositionMs(0)
+        .setEndPositionMs(Math.max(1000, totalMillis))
+        .build());
+    EditedMediaItem.Builder musicItem = new EditedMediaItem.Builder(mb.build());
+    musicItem.setRemoveVideo(true);
+    float mv = VOLUME_VALUES[musicVolSpinner.getSelectedItemPosition()];
+    if (mv != 1f) {
+      List<AudioProcessor> musicEffects = new ArrayList<>();
+      ChannelMixingAudioProcessor musicMixer = new ChannelMixingAudioProcessor();
+      musicMixer.putChannelMixingMatrix(ChannelMixingMatrix.create(1, 1).scaleBy(mv));
+      musicMixer.putChannelMixingMatrix(ChannelMixingMatrix.create(2, 2).scaleBy(mv));
+      musicEffects.add(musicMixer);
+      musicItem.setEffects(new Effects(musicEffects, new ArrayList<Effect>()));
+    }
+    EditedMediaItemSequence musicSequence = new EditedMediaItemSequence(
+        java.util.Collections.singletonList(musicItem.build()));
+    return new Composition.Builder(videoSequence, musicSequence).build();
+  }
+
+  private DefaultEncoderFactory buildEncoder(boolean fallback, int bitrate, boolean cbr) {
+    DefaultEncoderFactory.Builder ef = new DefaultEncoderFactory.Builder(this)
+        .setEnableFallback(fallback);
+    if (bitrate > 0) {
+      VideoEncoderSettings.Builder vb = new VideoEncoderSettings.Builder().setBitrate(bitrate);
+      if (cbr) vb.setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
+      ef.setRequestedVideoEncoderSettings(vb.build());
+    }
+    return ef.build();
+  }
+
   // attempt 0: exactly what you asked for
   // attempt 1: same, but without the fixed-bitrate mode
   // attempt 2: let the phone pick the nearest bitrate/size it accepts
   // attempt 3: also leave the frame rate unchanged
+  // If the export gets stuck, safe mode renders clip by clip and joins them.
   private void startExport(final int height, final float fps, final int bitrate,
                            final String label, final int attempt) {
     currentOut = new File(getCacheDir(), "project_" + System.currentTimeMillis() + ".mp4");
@@ -1255,82 +1551,12 @@ public class MainActivity extends Activity {
     final boolean useFps = attempt < 3;
 
     List<EditedMediaItem> items = new ArrayList<>();
-    for (Clip clip : clips) {
-      List<Effect> videoEffects = new ArrayList<>();
-      List<AudioProcessor> audioEffects = new ArrayList<>();
-
-      if (!clip.isImage) {
-        if (clip.speed != 1f) {
-          android.util.Pair<AudioProcessor, Effect> pair =
-              Effects.createExperimentalSpeedChangingEffect(new ConstantSpeed(clip.speed));
-          audioEffects.add(pair.first);
-          videoEffects.add(pair.second);
-        }
-        if (clip.pitch != 1f) {
-          SonicAudioProcessor pitchProcessor = new SonicAudioProcessor();
-          pitchProcessor.setPitch(clip.pitch);
-          audioEffects.add(pitchProcessor);
-        }
-        if (clip.volume != 1f) {
-          ChannelMixingAudioProcessor mixer = new ChannelMixingAudioProcessor();
-          mixer.putChannelMixingMatrix(ChannelMixingMatrix.create(1, 1).scaleBy(clip.volume));
-          mixer.putChannelMixingMatrix(ChannelMixingMatrix.create(2, 2).scaleBy(clip.volume));
-          audioEffects.add(mixer);
-        }
-      }
-      if (fps > 0 && useFps) videoEffects.add(FrameDropEffect.createDefaultFrameDropEffect(fps));
-      if (height > 0) videoEffects.add(Presentation.createForHeight(height));
-
-      EditedMediaItem.Builder eb = new EditedMediaItem.Builder(clip.item());
-      if (clip.isImage) {
-        eb.setDurationUs(clip.durationMs() * 1000L);
-        eb.setFrameRate(30);
-      }
-      if (!videoEffects.isEmpty() || !audioEffects.isEmpty()) {
-        eb.setEffects(new Effects(audioEffects, videoEffects));
-      }
-      items.add(eb.build());
-    }
-
-    EditedMediaItemSequence videoSequence = new EditedMediaItemSequence(items);
-    Composition composition;
-    if (musicUri != null) {
-      long totalMs = 0;
-      for (Clip cl : clips) totalMs += (long) (cl.durationMs() / cl.speed);
-      MediaItem.Builder mb = new MediaItem.Builder().setUri(musicUri);
-      mb.setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
-          .setStartPositionMs(0)
-          .setEndPositionMs(Math.max(1000, totalMs))
-          .build());
-      EditedMediaItem.Builder musicItem = new EditedMediaItem.Builder(mb.build());
-      musicItem.setRemoveVideo(true);
-      float mv = VOLUME_VALUES[musicVolSpinner.getSelectedItemPosition()];
-      if (mv != 1f) {
-        List<AudioProcessor> musicEffects = new ArrayList<>();
-        ChannelMixingAudioProcessor musicMixer = new ChannelMixingAudioProcessor();
-        musicMixer.putChannelMixingMatrix(ChannelMixingMatrix.create(1, 1).scaleBy(mv));
-        musicMixer.putChannelMixingMatrix(ChannelMixingMatrix.create(2, 2).scaleBy(mv));
-        musicEffects.add(musicMixer);
-        musicItem.setEffects(new Effects(musicEffects, new ArrayList<Effect>()));
-      }
-      EditedMediaItemSequence musicSequence = new EditedMediaItemSequence(
-          java.util.Collections.singletonList(musicItem.build()));
-      composition = new Composition.Builder(videoSequence, musicSequence).build();
-    } else {
-      composition = new Composition.Builder(videoSequence).build();
-    }
-
-    DefaultEncoderFactory.Builder ef = new DefaultEncoderFactory.Builder(this)
-        .setEnableFallback(fallback);
-    if (useBitrate > 0) {
-      VideoEncoderSettings.Builder vb = new VideoEncoderSettings.Builder().setBitrate(useBitrate);
-      if (cbr) vb.setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
-      ef.setRequestedVideoEncoderSettings(vb.build());
-    }
+    for (Clip clip : clips) items.add(buildItem(clip, fps, useFps, height));
+    Composition composition = buildComposition(items, totalMs());
 
     transformer = new Transformer.Builder(this)
-        .setEncoderFactory(ef.build())
-        .setMaxDelayBetweenMuxerSamplesMs(60000)
+        .setEncoderFactory(buildEncoder(fallback, useBitrate, cbr))
+        .setMaxDelayBetweenMuxerSamplesMs(30000)
         .addListener(new Transformer.Listener() {
           @Override
           public void onCompleted(Composition c, ExportResult result) {
@@ -1342,6 +1568,11 @@ public class MainActivity extends Activity {
           public void onError(Composition c, ExportResult result, ExportException e) {
             out.delete();
             String code = e.getErrorCodeName();
+            if (code.contains("MUXING_TIMEOUT")) {
+              adjustNote += "- The export got stuck, so clips were rendered one by one (safe mode)\n";
+              startSafeExport(height, fps, bitrate, label);
+              return;
+            }
             boolean retryable = code.contains("FORMAT_UNSUPPORTED") || code.contains("INIT_FAILED");
             if (retryable && attempt < 3) {
               if (attempt == 1) adjustNote += "- Bitrate set to automatic\n";
@@ -1360,6 +1591,90 @@ public class MainActivity extends Activity {
     handler.removeCallbacks(poll);
     handler.post(poll);
     transformer.start(composition, out.getAbsolutePath());
+  }
+
+  // ---------- Safe mode: one clip at a time, then join ----------
+  private void startSafeExport(final int height, final float fps, final int bitrate,
+                               final String label) {
+    cleanupTemp();
+    renderNext(0, height, fps, bitrate, label);
+  }
+
+  private void renderNext(final int index, final int height, final float fps,
+                          final int bitrate, final String label) {
+    if (index >= clips.size()) {
+      joinRendered(bitrate, label);
+      return;
+    }
+    final File part = new File(getCacheDir(),
+        "part_" + index + "_" + System.currentTimeMillis() + ".mp4");
+    tempFiles.add(part);
+    ovDetail.setText("Safe mode: rendering clip " + (index + 1) + " of " + clips.size() + "...");
+
+    EditedMediaItem item = buildItem(clips.get(index), fps, true, height);
+    Composition comp = new Composition.Builder(
+        new EditedMediaItemSequence(java.util.Collections.singletonList(item))).build();
+
+    transformer = new Transformer.Builder(this)
+        .setEncoderFactory(buildEncoder(true, bitrate, false))
+        .setMaxDelayBetweenMuxerSamplesMs(60000)
+        .addListener(new Transformer.Listener() {
+          @Override
+          public void onCompleted(Composition c, ExportResult result) {
+            renderNext(index + 1, height, fps, bitrate, label);
+          }
+
+          @Override
+          public void onError(Composition c, ExportResult result, ExportException e) {
+            cleanupTemp();
+            showOverlayError("Safe mode failed on clip " + (index + 1) + ".\n\n"
+                + friendlyError(e, label));
+          }
+        })
+        .build();
+
+    exporting = true;
+    handler.removeCallbacks(poll);
+    handler.post(poll);
+    transformer.start(comp, part.getAbsolutePath());
+  }
+
+  private void joinRendered(final int bitrate, final String label) {
+    ovDetail.setText("Safe mode: joining the clips...");
+    currentOut = new File(getCacheDir(), "project_" + System.currentTimeMillis() + ".mp4");
+    final File out = currentOut;
+
+    List<EditedMediaItem> items = new ArrayList<>();
+    for (File f : tempFiles) {
+      items.add(new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(f))).build());
+    }
+    Composition comp = buildComposition(items, totalMs());
+
+    transformer = new Transformer.Builder(this)
+        .setEncoderFactory(buildEncoder(true, bitrate, false))
+        .setMaxDelayBetweenMuxerSamplesMs(60000)
+        .addListener(new Transformer.Listener() {
+          @Override
+          public void onCompleted(Composition c, ExportResult result) {
+            exporting = false;
+            cleanupTemp();
+            saveToGallery(out, sizeOf(out), describe(result));
+          }
+
+          @Override
+          public void onError(Composition c, ExportResult result, ExportException e) {
+            out.delete();
+            cleanupTemp();
+            showOverlayError("Safe mode failed while joining the clips.\n\n"
+                + friendlyError(e, label));
+          }
+        })
+        .build();
+
+    exporting = true;
+    handler.removeCallbacks(poll);
+    handler.post(poll);
+    transformer.start(comp, out.getAbsolutePath());
   }
 
   private String describe(ExportResult r) {
@@ -1448,6 +1763,7 @@ public class MainActivity extends Activity {
     exporting = false;
     handler.removeCallbacksAndMessages(null);
     if (transformer != null) transformer.cancel();
+    cleanupTemp();
     if (player != null) player.release();
   }
 }
