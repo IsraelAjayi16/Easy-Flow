@@ -27,6 +27,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -159,6 +160,51 @@ public class MainActivity extends Activity {
             .build());
       }
       return b.build();
+    }
+  }
+
+  // ---------- The music track ----------
+  // trimStart/trimEnd: the piece of the song that is used (ms in the song).
+  // offsetMs: where the music starts on the timeline.
+  static class Music {
+    final Uri uri;
+    final String name;
+    final long durationMs;
+    final long trimStart;
+    final long trimEnd;
+    final long offsetMs;
+    final float speed;
+    final float volume;
+    final float pitch;
+
+    Music(Uri uri, String name, long durationMs, long trimStart, long trimEnd,
+          long offsetMs, float speed, float volume, float pitch) {
+      this.uri = uri;
+      this.name = name;
+      this.durationMs = durationMs;
+      this.trimStart = trimStart;
+      this.trimEnd = trimEnd;
+      this.offsetMs = offsetMs;
+      this.speed = speed;
+      this.volume = volume;
+      this.pitch = pitch;
+    }
+
+    // How long the music lasts on the timeline, after speed
+    long tlMs() {
+      return (long) ((trimEnd - trimStart) / speed);
+    }
+
+    Music withTrim(long s, long e) {
+      return new Music(uri, name, durationMs, s, e, offsetMs, speed, volume, pitch);
+    }
+
+    Music withOffset(long o) {
+      return new Music(uri, name, durationMs, trimStart, trimEnd, o, speed, volume, pitch);
+    }
+
+    Music withParams(float sp, float v, float p) {
+      return new Music(uri, name, durationMs, trimStart, trimEnd, offsetMs, sp, v, p);
     }
   }
 
@@ -449,58 +495,119 @@ public class MainActivity extends Activity {
 
   // ---------- Music lane under the timeline ----------
   static class MusicLaneView extends View {
+    interface Listener {
+      void onTap();
+    }
+
     private final Paint barPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF bar = new RectF();
     private final float d;
     private final List<Clip> data = new ArrayList<>();
-    private String name = "";
+    private Music music;
+    private boolean selected = false;
+    private Listener listener;
 
     MusicLaneView(Context c) {
       super(c);
       d = c.getResources().getDisplayMetrics().density;
       setBackgroundColor(Color.parseColor("#141230"));
       barPaint.setColor(Color.parseColor("#5E548E"));
+      outline.setStyle(Paint.Style.STROKE);
+      outline.setStrokeWidth(1.5f * d);
+      outline.setColor(Color.WHITE);
       textPaint.setColor(Color.WHITE);
       textPaint.setTextSize(8f * d);
       textPaint.setTypeface(Typeface.DEFAULT_BOLD);
     }
 
-    void setData(List<Clip> clips, String musicName) {
+    void setListener(Listener l) {
+      listener = l;
+    }
+
+    void setData(List<Clip> clips, Music m, boolean isSelected) {
       data.clear();
       data.addAll(clips);
-      name = musicName == null ? "" : musicName;
+      music = m;
+      selected = isSelected;
       requestLayout();
       invalidate();
     }
 
-    private float clipsWidth() {
-      float total = 0;
+    private float widthOf(Clip c) {
+      float sec = (c.durationMs() / c.speed) / 1000f;
+      return Math.max(56f * d, sec * 40f * d);
+    }
+
+    private float clipsEndX() {
+      float left = 8f * d;
+      for (Clip c : data) left += widthOf(c) + 3f * d;
+      return left;
+    }
+
+    // Converts a timeline time (ms) to an x position, matching the clip blocks above
+    private float xAt(long tlMs) {
+      float left = 8f * d;
+      long acc = 0;
       for (Clip c : data) {
-        float sec = (c.durationMs() / c.speed) / 1000f;
-        total += Math.max(56f * d, sec * 40f * d) + 3f * d;
+        long dur = Math.max(1, (long) (c.durationMs() / c.speed));
+        float w = widthOf(c);
+        if (tlMs < acc + dur) return left + (tlMs - acc) * w / dur;
+        left += w + 3f * d;
+        acc += dur;
       }
-      return total;
+      return left + (tlMs - acc) / 1000f * 40f * d;
     }
 
     @Override
     protected void onMeasure(int w, int h) {
-      float total = 24f * d + clipsWidth();
+      float right = clipsEndX() + 16f * d;
+      if (music != null) {
+        right = Math.max(right, xAt(music.offsetMs + music.tlMs()) + 16f * d);
+      }
       int minW = getResources().getDisplayMetrics().widthPixels;
-      int height = name.isEmpty() ? 0 : (int) (20f * d);
-      setMeasuredDimension((int) Math.max(total, minW), height);
+      int height = music == null ? 0 : (int) (20f * d);
+      setMeasuredDimension((int) Math.max(right, minW), height);
+    }
+
+    private void computeBar() {
+      float left = xAt(music.offsetMs);
+      float right = xAt(music.offsetMs + music.tlMs());
+      if (right < left + 24f * d) right = left + 24f * d;
+      bar.set(left, 2f * d, right, getHeight() - 2f * d);
     }
 
     @Override
     protected void onDraw(Canvas canvas) {
-      if (name.isEmpty()) return;
-      float right = data.isEmpty() ? 8f * d + 140f * d : 8f * d + clipsWidth() - 3f * d;
-      bar.set(8f * d, 2f * d, right, getHeight() - 2f * d);
+      if (music == null) return;
+      computeBar();
       canvas.drawRoundRect(bar, 4f * d, 4f * d, barPaint);
       canvas.save();
       canvas.clipRect(bar);
-      canvas.drawText("Music: " + name, bar.left + 5f * d, bar.centerY() + 3f * d, textPaint);
+      String text = "Music: " + music.name + "   "
+          + String.format(java.util.Locale.US, "%.1f-%.1fs", music.trimStart / 1000f,
+              music.trimEnd / 1000f)
+          + "   " + (music.speed == (int) music.speed ? String.valueOf((int) music.speed)
+              : String.valueOf(music.speed)) + "x   "
+          + Math.round(music.volume * 100) + "%";
+      canvas.drawText(text, bar.left + 5f * d, bar.centerY() + 3f * d, textPaint);
       canvas.restore();
+      if (selected) canvas.drawRoundRect(bar, 4f * d, 4f * d, outline);
+    }
+
+    @Override
+    public boolean onTouchEvent(android.view.MotionEvent e) {
+      if (music == null) return false;
+      if (e.getAction() == android.view.MotionEvent.ACTION_DOWN) return true;
+      if (e.getAction() == android.view.MotionEvent.ACTION_UP) {
+        computeBar();
+        if (e.getX() >= bar.left && e.getX() <= bar.right && listener != null) {
+          listener.onTap();
+        }
+        return true;
+      }
+      return super.onTouchEvent(e);
     }
   }
 
@@ -526,28 +633,30 @@ public class MainActivity extends Activity {
   private static final String[] VOLUME_LABELS = {
       "Muted", "25% vol", "50% vol", "100% vol", "150% vol", "200% vol"};
   private static final float[] VOLUME_VALUES = {0f, 0.25f, 0.5f, 1f, 1.5f, 2f};
-  // -1 means "pitch follows speed"
-  private static final String[] PITCH_LABELS = {"Pitch natural", "Pitch follows speed"};
-  private static final float[] PITCH_VALUES = {1f, -1f};
 
   // ---------- State ----------
   private ExoPlayer player;
+  private ExoPlayer musicPlayer;
   private PlayerView playerView;
   private ImageView imageView;
   private SeekBar seekBar;
   private TextView timeText, status, limits;
   private Button playBtn;
-  private Spinner quality, fpsSpinner, bitrateSpinner, speedSpinner, volumeSpinner, pitchSpinner;
-  private Spinner musicVolSpinner;
+  private Spinner quality, fpsSpinner, bitrateSpinner, speedSpinner, volumeSpinner;
+  private CheckBox pitchCheck;
   private Uri videoUri;       // the file shown in the preview
   private Uri loadedUri;      // the video currently loaded in the player
   private boolean previewIsImage = false;
   private boolean seeking = false;
-  private boolean sequenceMode = false;                  // true while "Play all" is active
+  private boolean sequenceMode = false;                  // true while the timeline is playing
+  private boolean pendingPick = false;                   // a picked video that is not added yet
+  private boolean musicSelected = false;
   private final List<Integer> seqMap = new ArrayList<>(); // player item index -> clip index
   private long startMs = 0;
   private long endMs = 0;
+  private long playheadTlMs = 0;
   private final List<Clip> clips = new ArrayList<>();
+  private Music music;
   private int maxBitrate = 0;
   private String limitsText = "";
   private String adjustNote = "";
@@ -557,8 +666,6 @@ public class MainActivity extends Activity {
   private android.widget.HorizontalScrollView tlScroll;
   private TextView timelineInfo;
   private int selectedClip = -1;
-  private Uri musicUri;
-  private String musicName = "";
 
   private Transformer transformer;
   private File currentOut;
@@ -596,7 +703,17 @@ public class MainActivity extends Activity {
   private final Runnable ticker = new Runnable() {
     @Override
     public void run() {
-      if (player != null && sequenceMode) {
+      if (musicSelected && music != null) {
+        if (musicPlayer != null) {
+          long pos = Math.max(0, musicPlayer.getCurrentPosition());
+          long dur = music.durationMs;
+          if (dur > 0 && !seeking) seekBar.setProgress((int) Math.min(1000, pos * 1000 / dur));
+          timeText.setText("Music " + fmt(pos) + " / " + fmt(dur)
+              + "   (trim " + fmt(music.trimStart) + " to " + fmt(music.trimEnd) + ")");
+          playBtn.setText(musicPlayer.isPlaying() ? "Pause" : "Play");
+        }
+        timeline.setPlayhead(-1, 0f);
+      } else if (player != null && sequenceMode) {
         long total = sequenceTotalMs();
         int idx = player.getCurrentMediaItemIndex();
         long elapsed = 0;
@@ -612,9 +729,10 @@ public class MainActivity extends Activity {
               cur.durationMs() > 0 ? (float) pos / cur.durationMs() : 0f);
           followPlayhead();
         }
+        playheadTlMs = elapsed;
         if (total > 0) {
           if (!seeking) seekBar.setProgress((int) Math.min(1000, elapsed * 1000 / total));
-          timeText.setText("All: " + fmt(elapsed) + " / " + fmt(total));
+          timeText.setText("Timeline: " + fmt(elapsed) + " / " + fmt(total));
         }
         playBtn.setText(player.isPlaying() ? "Pause" : "Play");
       } else if (player != null && !previewIsImage) {
@@ -629,6 +747,9 @@ public class MainActivity extends Activity {
           Clip sc = clips.get(selectedClip);
           if (!sc.isImage && sc.uri.equals(loadedUri) && sc.durationMs() > 0) {
             timeline.setPlayhead(selectedClip, (float) (pos - sc.srcStart) / sc.durationMs());
+            long base = 0;
+            for (int i = 0; i < selectedClip; i++) base += clipTlMs(clips.get(i));
+            playheadTlMs = base + (long) (Math.max(0, pos - sc.srcStart) / sc.speed);
           } else {
             timeline.setPlayhead(-1, 0f);
           }
@@ -689,7 +810,12 @@ public class MainActivity extends Activity {
     seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
       @Override
       public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
-        if (!fromUser || player == null) return;
+        if (!fromUser) return;
+        if (musicSelected && music != null && musicPlayer != null) {
+          musicPlayer.seekTo(music.durationMs * p / 1000);
+          return;
+        }
+        if (player == null) return;
         if (sequenceMode) {
           seekSequence(sequenceTotalMs() * p / 1000);
           return;
@@ -719,12 +845,9 @@ public class MainActivity extends Activity {
     playBtn.setText("Play");
     Button setEnd = new Button(this);
     setEnd.setText("Set end");
-    Button playAllBtn = new Button(this);
-    playAllBtn.setText("Play all");
     row.addView(setStart, half());
     row.addView(playBtn, half());
     row.addView(setEnd, half());
-    row.addView(playAllBtn, half());
     root.addView(row, wrap());
 
     status = new TextView(this);
@@ -740,11 +863,14 @@ public class MainActivity extends Activity {
 
     timeline = new FilmstripView(this);
     timeline.setListener(index -> {
+      musicSelected = false;
+      stopAudition();
       selectedClip = index;
       refreshTimeline();
       if (index >= 0 && index < clips.size()) showClip(clips.get(index));
     });
     musicLane = new MusicLaneView(this);
+    musicLane.setListener(() -> selectMusic());
     LinearLayout tlColumn = new LinearLayout(this);
     tlColumn.setOrientation(LinearLayout.VERTICAL);
     tlColumn.addView(timeline);
@@ -770,7 +896,7 @@ public class MainActivity extends Activity {
     tlRow.addView(deleteClip, half());
     root.addView(tlRow, wrap());
 
-    // Speed, volume and pitch: they edit the selected clip
+    // Speed, volume and pitch: they edit the selected clip (or the music)
     android.widget.AdapterView.OnItemSelectedListener paramsListener =
         new android.widget.AdapterView.OnItemSelectedListener() {
           @Override
@@ -787,16 +913,19 @@ public class MainActivity extends Activity {
     speedSpinner.setSelection(4); // 1x speed
     volumeSpinner = makeSpinner(VOLUME_LABELS);
     volumeSpinner.setSelection(3); // 100%
-    pitchSpinner = makeSpinner(PITCH_LABELS);
+    pitchCheck = new CheckBox(this);
+    pitchCheck.setText("Pitch follows speed");
+    pitchCheck.setTextSize(11);
     speedSpinner.setOnItemSelectedListener(paramsListener);
     volumeSpinner.setOnItemSelectedListener(paramsListener);
-    pitchSpinner.setOnItemSelectedListener(paramsListener);
+    pitchCheck.setOnCheckedChangeListener((button, checked) -> onParamsChanged());
 
     LinearLayout rowSV = new LinearLayout(this);
     rowSV.setOrientation(LinearLayout.HORIZONTAL);
+    rowSV.setGravity(Gravity.CENTER_VERTICAL);
     rowSV.addView(speedSpinner, half());
     rowSV.addView(volumeSpinner, half());
-    rowSV.addView(pitchSpinner, half());
+    rowSV.addView(pitchCheck, half());
     root.addView(rowSV, wrap());
 
     LinearLayout row2 = new LinearLayout(this);
@@ -814,13 +943,13 @@ public class MainActivity extends Activity {
     addMusic.setText("Add music");
     Button removeMusic = new Button(this);
     removeMusic.setText("Remove");
-    musicVolSpinner = makeSpinner(VOLUME_LABELS);
-    musicVolSpinner.setSelection(3);
+    Button placeHere = new Button(this);
+    placeHere.setText("Place here");
     LinearLayout rowM = new LinearLayout(this);
     rowM.setOrientation(LinearLayout.HORIZONTAL);
     rowM.addView(addMusic, half());
     rowM.addView(removeMusic, half());
-    rowM.addView(musicVolSpinner, half());
+    rowM.addView(placeHere, half());
     root.addView(rowM, wrap());
 
     LinearLayout row3 = new LinearLayout(this);
@@ -865,28 +994,33 @@ public class MainActivity extends Activity {
     });
 
     removeMusic.setOnClickListener(v -> {
-      musicUri = null;
-      musicName = "";
+      music = null;
+      musicSelected = false;
+      if (musicPlayer != null) {
+        musicPlayer.pause();
+        musicPlayer.clearMediaItems();
+      }
       refreshTimeline();
       status.setText("Music removed.");
     });
 
-    playBtn.setOnClickListener(v -> {
-      if (player == null || previewIsImage) return;
-      if (player.isPlaying()) {
-        player.pause();
-      } else {
-        if (player.getPlaybackState() == Player.STATE_ENDED) {
-          if (sequenceMode) player.seekTo(0, 0);
-          else player.seekTo(0);
-        }
-        player.play();
+    placeHere.setOnClickListener(v -> {
+      if (music == null) {
+        status.setText("Add music first.");
+        return;
       }
+      music = music.withOffset(Math.max(0, playheadTlMs));
+      refreshTimeline();
+      status.setText("Music now starts at " + fmt(music.offsetMs) + " on the timeline.");
     });
 
-    playAllBtn.setOnClickListener(v -> playAll());
+    playBtn.setOnClickListener(v -> onPlayPressed());
 
     setStart.setOnClickListener(v -> {
+      if (musicSelected && music != null) {
+        trimMusic(true);
+        return;
+      }
       if (sequenceMode) {
         status.setText("Tap a clip in the timeline to trim it.");
         return;
@@ -898,6 +1032,10 @@ public class MainActivity extends Activity {
     });
 
     setEnd.setOnClickListener(v -> {
+      if (musicSelected && music != null) {
+        trimMusic(false);
+        return;
+      }
       if (sequenceMode) {
         status.setText("Tap a clip in the timeline to trim it.");
         return;
@@ -913,6 +1051,7 @@ public class MainActivity extends Activity {
       exitSequence();
       clips.clear();
       selectedClip = -1;
+      pendingPick = false;
       refreshTimeline();
       status.setText("Cleared. Clips in project: 0");
     });
@@ -1099,15 +1238,17 @@ public class MainActivity extends Activity {
 
   private void refreshTimeline() {
     timeline.setData(clips, selectedClip);
-    if (musicLane != null) musicLane.setData(clips, musicName);
+    if (musicLane != null) musicLane.setData(clips, music, musicSelected);
     long total = 0;
     for (Clip c : clips) total += (long) (c.durationMs() / c.speed);
+    String sel = "";
+    if (musicSelected) sel = "   |   Music selected";
+    else if (selectedClip >= 0) sel = "   |   Clip " + (selectedClip + 1) + " selected";
     timelineInfo.setText("Timeline: " + clips.size() + " clip(s), "
-        + String.format(java.util.Locale.US, "%.1f", total / 1000.0) + "s total after speed"
-        + (selectedClip >= 0 ? "   |   Clip " + (selectedClip + 1) + " selected" : ""));
+        + String.format(java.util.Locale.US, "%.1f", total / 1000.0) + "s total after speed" + sel);
   }
 
-  // ---------- Speed, volume and pitch dropdowns ----------
+  // ---------- Speed, volume and pitch controls ----------
   private int indexOf(float[] values, float v) {
     for (int i = 0; i < values.length; i++) {
       if (Math.abs(values[i] - v) < 0.001f) return i;
@@ -1115,20 +1256,45 @@ public class MainActivity extends Activity {
     return 0;
   }
 
-  // Dropdown changes edit the selected clip. With no clip selected they only affect the preview.
+  private void syncControls(float speed, float volume, float pitch) {
+    speedSpinner.setSelection(indexOf(SPEED_VALUES, speed));
+    volumeSpinner.setSelection(indexOf(VOLUME_VALUES, volume));
+    pitchCheck.setChecked(speed != 1f && pitch == speed);
+  }
+
+  // The controls edit the selected music, or the selected clip.
+  // With nothing selected they only affect the preview and the next clip you add.
   private void onParamsChanged() {
+    float sp = SPEED_VALUES[speedSpinner.getSelectedItemPosition()];
+    float vol = VOLUME_VALUES[volumeSpinner.getSelectedItemPosition()];
+    float pitch = pitchCheck.isChecked() ? sp : 1f;
+    if (musicSelected && music != null) {
+      music = music.withParams(sp, vol, pitch);
+      refreshTimeline();
+      applyMusicParams();
+      return;
+    }
     if (selectedClip >= 0 && selectedClip < clips.size() && !clips.get(selectedClip).isImage) {
-      float sp = SPEED_VALUES[speedSpinner.getSelectedItemPosition()];
-      float vol = VOLUME_VALUES[volumeSpinner.getSelectedItemPosition()];
-      float pv = PITCH_VALUES[pitchSpinner.getSelectedItemPosition()];
-      float pitch = pv < 0 ? sp : pv;
       clips.set(selectedClip, clips.get(selectedClip).withParams(sp, vol, pitch));
       refreshTimeline();
     }
     applyPreviewParams();
   }
 
-  // ---------- Preview ----------
+  // ---------- Music ----------
+  private long readDuration(Uri uri) {
+    try {
+      MediaMetadataRetriever r = new MediaMetadataRetriever();
+      r.setDataSource(this, uri);
+      String d = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+      r.release();
+      if (d != null) return Long.parseLong(d);
+    } catch (Exception e) {
+      // ignore
+    }
+    return 180000;
+  }
+
   private String displayName(Uri uri) {
     try (android.database.Cursor cur = getContentResolver().query(uri, null, null, null, null)) {
       if (cur != null && cur.moveToFirst()) {
@@ -1141,6 +1307,77 @@ public class MainActivity extends Activity {
     return "music";
   }
 
+  private void selectMusic() {
+    if (music == null) return;
+    exitSequence();
+    if (player != null) player.pause();
+    musicSelected = true;
+    selectedClip = -1;
+    refreshTimeline();
+    syncControls(music.speed, music.volume, music.pitch);
+    loadMusicAudition();
+    status.setText("Music selected. Seek bar and Play listen to the song. "
+        + "Set start / Set end trim it. Place here moves its start to the timeline playhead.");
+  }
+
+  private void loadMusicAudition() {
+    if (music == null) return;
+    if (musicPlayer == null) musicPlayer = new ExoPlayer.Builder(this).build();
+    musicPlayer.setMediaItem(MediaItem.fromUri(music.uri));
+    musicPlayer.prepare();
+    musicPlayer.seekTo(music.trimStart);
+    applyMusicParams();
+    musicPlayer.setPlayWhenReady(false);
+  }
+
+  private void applyMusicParams() {
+    if (musicPlayer == null || music == null) return;
+    float pitch = Math.max(0.1f, Math.min(8f, music.pitch));
+    musicPlayer.setPlaybackParameters(new PlaybackParameters(music.speed, pitch));
+    musicPlayer.setVolume(Math.min(1f, music.volume));
+  }
+
+  private void stopAudition() {
+    if (musicPlayer != null) musicPlayer.pause();
+  }
+
+  private void toggleAudition() {
+    if (music == null) return;
+    if (musicPlayer == null) loadMusicAudition();
+    if (musicPlayer == null) return;
+    if (musicPlayer.isPlaying()) {
+      musicPlayer.pause();
+    } else {
+      if (musicPlayer.getPlaybackState() == Player.STATE_ENDED) musicPlayer.seekTo(music.trimStart);
+      musicPlayer.play();
+    }
+  }
+
+  private void trimMusic(boolean isStart) {
+    if (music == null || musicPlayer == null) return;
+    long p = Math.max(0, Math.min(music.durationMs, musicPlayer.getCurrentPosition()));
+    long s = music.trimStart;
+    long e = music.trimEnd;
+    if (isStart) {
+      if (p >= music.durationMs - 200) {
+        status.setText("The start has to be earlier in the song.");
+        return;
+      }
+      s = p;
+      if (e <= s + 200) e = music.durationMs;
+    } else {
+      if (p <= s + 200) {
+        status.setText("The end has to be after the start.");
+        return;
+      }
+      e = p;
+    }
+    music = music.withTrim(s, e);
+    refreshTimeline();
+    status.setText("Music trim: " + fmt(s) + " to " + fmt(e));
+  }
+
+  // ---------- Preview ----------
   private boolean isImageUri(Uri uri) {
     String type = getContentResolver().getType(uri);
     return type != null && type.startsWith("image/");
@@ -1150,14 +1387,17 @@ public class MainActivity extends Activity {
   protected void onActivityResult(int req, int res, Intent data) {
     super.onActivityResult(req, res, data);
     if (req == PICK_MUSIC && res == RESULT_OK && data != null && data.getData() != null) {
-      musicUri = data.getData();
-      musicName = displayName(musicUri);
-      refreshTimeline();
-      status.setText("Music added: " + musicName + ". It plays under the whole video in the export.");
+      Uri u = data.getData();
+      long dur = readDuration(u);
+      music = new Music(u, displayName(u), dur, 0, dur, 0, 1f, 1f, 1f);
+      selectMusic();
       return;
     }
     if (req == PICK && res == RESULT_OK && data != null && data.getData() != null) {
       videoUri = data.getData();
+      pendingPick = true;
+      musicSelected = false;
+      stopAudition();
       selectedClip = -1;
       refreshTimeline();
       startMs = 0;
@@ -1205,7 +1445,7 @@ public class MainActivity extends Activity {
     player.setPlayWhenReady(autoplay);
   }
 
-  // Preview speed, pitch and volume follow the dropdowns
+  // Preview speed, pitch and volume follow the controls
   private void applyPreviewParams() {
     if (player == null) return;
     if (sequenceMode) {
@@ -1213,14 +1453,13 @@ public class MainActivity extends Activity {
       return;
     }
     float sp = SPEED_VALUES[speedSpinner.getSelectedItemPosition()];
-    float pv = PITCH_VALUES[pitchSpinner.getSelectedItemPosition()];
-    float pitch = pv < 0 ? sp : pv;
+    float pitch = pitchCheck.isChecked() ? sp : 1f;
     pitch = Math.max(0.1f, Math.min(8f, pitch));
     player.setPlaybackParameters(new PlaybackParameters(sp, pitch));
     player.setVolume(Math.min(1f, VOLUME_VALUES[volumeSpinner.getSelectedItemPosition()]));
   }
 
-  // ---------- Play all: the whole timeline in order ----------
+  // ---------- Playing the whole timeline ----------
   private long clipTlMs(Clip c) {
     return (long) (c.durationMs() / c.speed);
   }
@@ -1233,11 +1472,41 @@ public class MainActivity extends Activity {
     return total;
   }
 
-  private void playAll() {
-    if (clips.isEmpty()) {
-      status.setText("Add some clips first.");
+  private void onPlayPressed() {
+    if (musicSelected) {
+      toggleAudition();
       return;
     }
+    if (pendingPick) {
+      togglePlayer();
+      return;
+    }
+    if (clips.isEmpty()) {
+      status.setText("Pick a video, then tap Add clip.");
+      return;
+    }
+    if (sequenceMode && player != null) {
+      togglePlayer();
+      return;
+    }
+    playTimeline();
+  }
+
+  private void togglePlayer() {
+    if (player == null || previewIsImage) return;
+    if (player.isPlaying()) {
+      player.pause();
+    } else {
+      if (player.getPlaybackState() == Player.STATE_ENDED) {
+        if (sequenceMode) player.seekTo(0, 0);
+        else player.seekTo(0);
+      }
+      player.play();
+    }
+  }
+
+  // Plays all video clips in order, starting from the selected clip
+  private void playTimeline() {
     List<MediaItem> items = new ArrayList<>();
     seqMap.clear();
     int skipped = 0;
@@ -1254,6 +1523,22 @@ public class MainActivity extends Activity {
       status.setText("Only images in the timeline. Add a video clip to play.");
       return;
     }
+
+    int startItem = 0;
+    long startPos = 0;
+    if (selectedClip >= 0 && selectedClip < clips.size()) {
+      int k = seqMap.indexOf(selectedClip);
+      if (k >= 0) {
+        startItem = k;
+        Clip sc = clips.get(selectedClip);
+        if (player != null && !previewIsImage && sc.uri.equals(loadedUri)) {
+          startPos = Math.max(0, Math.min(sc.durationMs() - 1,
+              player.getCurrentPosition() - sc.srcStart));
+        }
+      }
+    }
+
+    stopAudition();
     previewIsImage = false;
     imageView.setVisibility(View.GONE);
     ensurePlayer();
@@ -1261,11 +1546,12 @@ public class MainActivity extends Activity {
     loadedUri = null;
     player.setMediaItems(items);
     player.prepare();
-    player.seekTo(0, 0);
+    player.seekTo(startItem, startPos);
     applySequenceParams();
     player.play();
-    status.setText("Playing the whole timeline."
-        + (skipped > 0 ? " Images are skipped in the preview for now (they still export)." : ""));
+    status.setText("Playing the timeline."
+        + (skipped > 0 ? " Images are skipped in the preview for now (they still export)." : "")
+        + " Music is not in the preview yet.");
   }
 
   private void applySequenceParams() {
@@ -1318,9 +1604,8 @@ public class MainActivity extends Activity {
 
   // Tapping a block in the timeline shows that clip in the preview
   private void showClip(Clip c) {
-    speedSpinner.setSelection(indexOf(SPEED_VALUES, c.speed));
-    volumeSpinner.setSelection(indexOf(VOLUME_VALUES, c.volume));
-    pitchSpinner.setSelection(!c.isImage && c.speed != 1f && c.pitch == c.speed ? 1 : 0);
+    pendingPick = false;
+    syncControls(c.speed, c.volume, c.pitch);
     videoUri = c.uri;
     if (c.isImage) {
       showImage(c.uri);
@@ -1329,12 +1614,13 @@ public class MainActivity extends Activity {
     if (player == null || !c.uri.equals(loadedUri) || previewIsImage) {
       loadVideo(c.uri, false);
     } else {
+      sequenceMode = false;
       player.pause();
     }
     player.seekTo(c.srcStart);
     status.setText("Clip " + (selectedClip + 1) + " covers "
         + fmt(c.srcStart) + " to " + fmt(c.srcEnd)
-        + ". Drag the seek bar, then tap Split.");
+        + ". Press Play to play from here, or drag the seek bar and tap Split.");
   }
 
   private void releasePlayer() {
@@ -1359,12 +1645,12 @@ public class MainActivity extends Activity {
       return;
     }
     exitSequence();
-    int sp = speedSpinner.getSelectedItemPosition();
-    int vp = volumeSpinner.getSelectedItemPosition();
-    int pp = pitchSpinner.getSelectedItemPosition();
-    float speed = SPEED_VALUES[sp];
-    float pv = PITCH_VALUES[pp];
-    float pitch = pv < 0 ? speed : pv;
+    pendingPick = false;
+    musicSelected = false;
+    stopAudition();
+    float speed = SPEED_VALUES[speedSpinner.getSelectedItemPosition()];
+    float volume = VOLUME_VALUES[volumeSpinner.getSelectedItemPosition()];
+    float pitch = pitchCheck.isChecked() ? speed : 1f;
 
     boolean image = previewIsImage;
     long s;
@@ -1381,39 +1667,57 @@ public class MainActivity extends Activity {
       s = trimmed ? startMs : 0;
       e = trimmed ? endMs : dur;
     }
-    clips.add(new Clip(videoUri, s, e, image, speed, VOLUME_VALUES[vp], pitch));
+    clips.add(new Clip(videoUri, s, e, image, speed, volume, pitch));
     selectedClip = clips.size() - 1;
     refreshTimeline();
     startMs = 0;
     endMs = 0;
     status.setText((image ? "Image" : "Clip") + " added. Clips in project: " + clips.size()
-        + ". Pick the next one, or tap Export.");
+        + ". Press Play to play the timeline, or pick the next one.");
   }
 
+  // Splits the clip under the playhead
   private void splitSelected() {
     if (selectedClip < 0 || selectedClip >= clips.size()) {
       status.setText("Tap a clip in the timeline first.");
       return;
     }
-    Clip c = clips.get(selectedClip);
+    int ci = selectedClip;
+    long p;
+    if (sequenceMode && player != null) {
+      int idx = player.getCurrentMediaItemIndex();
+      if (idx < 0 || idx >= seqMap.size() || seqMap.get(idx) >= clips.size()) {
+        status.setText("Pause on the moment you want to split, then tap Split.");
+        return;
+      }
+      ci = seqMap.get(idx);
+      p = clips.get(ci).srcStart + player.getCurrentPosition();
+    } else {
+      Clip sc = clips.get(ci);
+      if (sc.isImage) {
+        status.setText("Images can't be split.");
+        return;
+      }
+      if (player == null || previewIsImage || !sc.uri.equals(loadedUri)) {
+        status.setText("Tap the clip again so its video loads in the preview, then drag to the split point.");
+        return;
+      }
+      p = player.getCurrentPosition();
+    }
+    Clip c = clips.get(ci);
     if (c.isImage) {
       status.setText("Images can't be split.");
       return;
     }
-    if (sequenceMode || player == null || previewIsImage || !c.uri.equals(loadedUri)) {
-      status.setText("Tap the clip again so its video loads in the preview, then drag to the split point.");
-      return;
-    }
-    long p = player.getCurrentPosition();
     if (p <= c.srcStart + 100 || p >= c.srcEnd - 100) {
-      status.setText("Move the seek bar inside the clip (" + fmt(c.srcStart) + " to "
+      status.setText("Move the playhead inside the clip (" + fmt(c.srcStart) + " to "
           + fmt(c.srcEnd) + ") and try again.");
       return;
     }
-    Clip first = c.withRange(c.srcStart, p);
-    Clip second = c.withRange(p, c.srcEnd);
-    clips.set(selectedClip, first);
-    clips.add(selectedClip + 1, second);
+    exitSequence();
+    clips.set(ci, c.withRange(c.srcStart, p));
+    clips.add(ci + 1, c.withRange(p, c.srcEnd));
+    selectedClip = ci;
     refreshTimeline();
     status.setText("Split at " + fmt(p) + ". Clips in project: " + clips.size());
   }
@@ -1440,6 +1744,7 @@ public class MainActivity extends Activity {
         + BITRATE_LABELS[bitrateSpinner.getSelectedItemPosition()];
 
     // Free the video player so the phone's encoder has room to start.
+    stopAudition();
     releasePlayer();
     cleanupTemp();
     adjustNote = "";
@@ -1500,27 +1805,58 @@ public class MainActivity extends Activity {
   // The video items, plus the music track under them if there is one
   private Composition buildComposition(List<EditedMediaItem> items, long totalMillis) {
     EditedMediaItemSequence videoSequence = new EditedMediaItemSequence(items);
-    if (musicUri == null) {
+    if (music == null || music.offsetMs >= totalMillis) {
       return new Composition.Builder(videoSequence).build();
     }
-    MediaItem.Builder mb = new MediaItem.Builder().setUri(musicUri);
+
+    // Use only as much of the song as fits before the video ends
+    long room = totalMillis - music.offsetMs;
+    long srcLen = music.trimEnd - music.trimStart;
+    long usable = Math.min(srcLen, (long) (room * music.speed));
+    if (usable < 500) {
+      return new Composition.Builder(videoSequence).build();
+    }
+
+    MediaItem.Builder mb = new MediaItem.Builder().setUri(music.uri);
     mb.setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
-        .setStartPositionMs(0)
-        .setEndPositionMs(Math.max(1000, totalMillis))
+        .setStartPositionMs(music.trimStart)
+        .setEndPositionMs(music.trimStart + usable)
         .build());
     EditedMediaItem.Builder musicItem = new EditedMediaItem.Builder(mb.build());
     musicItem.setRemoveVideo(true);
-    float mv = VOLUME_VALUES[musicVolSpinner.getSelectedItemPosition()];
-    if (mv != 1f) {
-      List<AudioProcessor> musicEffects = new ArrayList<>();
-      ChannelMixingAudioProcessor musicMixer = new ChannelMixingAudioProcessor();
-      musicMixer.putChannelMixingMatrix(ChannelMixingMatrix.create(1, 1).scaleBy(mv));
-      musicMixer.putChannelMixingMatrix(ChannelMixingMatrix.create(2, 2).scaleBy(mv));
-      musicEffects.add(musicMixer);
-      musicItem.setEffects(new Effects(musicEffects, new ArrayList<Effect>()));
+
+    List<AudioProcessor> fx = new ArrayList<>();
+    if (music.speed != 1f) {
+      android.util.Pair<AudioProcessor, Effect> pair =
+          Effects.createExperimentalSpeedChangingEffect(new ConstantSpeed(music.speed));
+      fx.add(pair.first);
     }
-    EditedMediaItemSequence musicSequence = new EditedMediaItemSequence(
-        java.util.Collections.singletonList(musicItem.build()));
+    if (music.pitch != 1f) {
+      SonicAudioProcessor musicPitch = new SonicAudioProcessor();
+      musicPitch.setPitch(music.pitch);
+      fx.add(musicPitch);
+    }
+    if (music.volume != 1f) {
+      ChannelMixingAudioProcessor musicMixer = new ChannelMixingAudioProcessor();
+      musicMixer.putChannelMixingMatrix(ChannelMixingMatrix.create(1, 1).scaleBy(music.volume));
+      musicMixer.putChannelMixingMatrix(ChannelMixingMatrix.create(2, 2).scaleBy(music.volume));
+      fx.add(musicMixer);
+    }
+    if (!fx.isEmpty()) {
+      musicItem.setEffects(new Effects(fx, new ArrayList<Effect>()));
+    }
+
+    EditedMediaItemSequence musicSequence;
+    if (music.offsetMs > 0) {
+      musicSequence = new EditedMediaItemSequence.Builder(new ArrayList<EditedMediaItem>())
+          .addGap(music.offsetMs * 1000L)
+          .addItem(musicItem.build())
+          .experimentalSetForceAudioTrack(true)
+          .build();
+    } else {
+      musicSequence = new EditedMediaItemSequence(
+          java.util.Collections.singletonList(musicItem.build()));
+    }
     return new Composition.Builder(videoSequence, musicSequence).build();
   }
 
@@ -1755,6 +2091,7 @@ public class MainActivity extends Activity {
   protected void onStop() {
     super.onStop();
     if (player != null) player.pause();
+    if (musicPlayer != null) musicPlayer.pause();
   }
 
   @Override
@@ -1765,5 +2102,6 @@ public class MainActivity extends Activity {
     if (transformer != null) transformer.cancel();
     cleanupTemp();
     if (player != null) player.release();
+    if (musicPlayer != null) musicPlayer.release();
   }
 }
