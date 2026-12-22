@@ -1759,11 +1759,51 @@ public class MainActivity extends Activity {
     return total;
   }
 
+  private File silenceFile;
+
   private void cleanupTemp() {
     for (File f : tempFiles) f.delete();
     tempFiles.clear();
+    if (silenceFile != null) {
+      silenceFile.delete();
+      silenceFile = null;
+    }
   }
 
+  // A silent WAV file of the given length, used to delay the music
+  private File makeSilence(long ms) throws java.io.IOException {
+    int rate = 16000;
+    int dataBytes = (int) (ms * rate / 1000) * 2;
+    File f = new File(getCacheDir(), "silence_" + ms + ".wav");
+    try (java.io.FileOutputStream os = new java.io.FileOutputStream(f)) {
+      java.nio.ByteBuffer h = java.nio.ByteBuffer.allocate(44)
+          .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+      java.nio.charset.Charset ascii = java.nio.charset.StandardCharsets.US_ASCII;
+      h.put("RIFF".getBytes(ascii));
+      h.putInt(36 + dataBytes);
+      h.put("WAVE".getBytes(ascii));
+      h.put("fmt ".getBytes(ascii));
+      h.putInt(16);
+      h.putShort((short) 1);
+      h.putShort((short) 1);
+      h.putInt(rate);
+      h.putInt(rate * 2);
+      h.putShort((short) 2);
+      h.putShort((short) 16);
+      h.put("data".getBytes(ascii));
+      h.putInt(dataBytes);
+      os.write(h.array());
+      byte[] zeros = new byte[8192];
+      int left = dataBytes;
+      while (left > 0) {
+        int n = Math.min(left, zeros.length);
+        os.write(zeros, 0, n);
+        left -= n;
+      }
+    }
+    return f;
+  }
+  
   // One clip with all its effects (speed, pitch, volume, frame rate, size)
   private EditedMediaItem buildItem(Clip clip, float fps, boolean useFps, int height) {
     List<Effect> videoEffects = new ArrayList<>();
@@ -1846,17 +1886,19 @@ public class MainActivity extends Activity {
       musicItem.setEffects(new Effects(fx, new ArrayList<Effect>()));
     }
 
-    EditedMediaItemSequence musicSequence;
+      List<EditedMediaItem> musicItems = new ArrayList<>();
     if (music.offsetMs > 0) {
-      musicSequence = new EditedMediaItemSequence.Builder(new ArrayList<EditedMediaItem>())
-          .addGap(music.offsetMs * 1000L)
-          .addItem(musicItem.build())
-          .experimentalSetForceAudioTrack(true)
-          .build();
-    } else {
-      musicSequence = new EditedMediaItemSequence(
-          java.util.Collections.singletonList(musicItem.build()));
+      try {
+        silenceFile = makeSilence(music.offsetMs);
+        musicItems.add(new EditedMediaItem.Builder(
+            MediaItem.fromUri(Uri.fromFile(silenceFile))).build());
+      } catch (Exception e) {
+        // could not make the silence, so the music will start at 0:00
+      }
     }
+    musicItems.add(musicItem.build());
+    EditedMediaItemSequence musicSequence = new EditedMediaItemSequence(musicItems);
+    
     return new Composition.Builder(videoSequence, musicSequence).build();
   }
 
