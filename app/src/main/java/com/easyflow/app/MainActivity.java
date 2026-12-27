@@ -144,13 +144,26 @@ public class MainActivity extends Activity {
     }
 
     Clip withRange(long s, long e) {
-      return new Clip(uri, s, e, isImage, speed, volume, pitch);
+            return new Clip(uri, s, e, isImage, speed, volume, pitch).keepText(this);
     }
 
     Clip withParams(float s, float v, float p) {
-      return new Clip(uri, srcStart, srcEnd, isImage, s, v, p);
+        return new Clip(uri, srcStart, srcEnd, isImage, s, v, p).keepText(this);
     }
 
+        String text = "";
+    int textColor = Color.WHITE;
+    float textSize = 0.07f;
+    int textPos = 2;
+
+    Clip keepText(Clip from) {
+      text = from.text;
+      textColor = from.textColor;
+      textSize = from.textSize;
+      textPos = from.textPos;
+      return this;
+    }
+    
     MediaItem item() {
       MediaItem.Builder b = new MediaItem.Builder().setUri(uri);
       if (!isImage) {
@@ -346,6 +359,7 @@ public class MainActivity extends Activity {
         String text = (i + 1) + "  "
             + String.format(java.util.Locale.US, "%.1fs", (c.durationMs() / c.speed) / 1000f);
         if (!c.isImage) text += "  " + num(c.speed) + "x  " + Math.round(c.volume * 100) + "%";
+                if (!c.text.isEmpty()) text = "[T] " + text;
         canvas.drawText(text, rect.left + 4f * d, rect.top + 9f * d, label);
         canvas.restore();
 
