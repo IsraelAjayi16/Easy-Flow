@@ -987,6 +987,8 @@ public class MainActivity extends Activity {
     export.setText("Export");
     root.addView(export, wrap());
 
+        addExtraControls(root);
+    
     rootFrame.addView(root, new FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     buildOverlay(rootFrame);
