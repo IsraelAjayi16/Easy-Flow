@@ -1845,6 +1845,8 @@ public class MainActivity extends Activity {
     if (fps > 0 && useFps) videoEffects.add(FrameDropEffect.createDefaultFrameDropEffect(fps));
     if (height > 0) videoEffects.add(Presentation.createForHeight(height));
 
+        addTextOverlay(videoEffects, clip, height);
+    
     EditedMediaItem.Builder eb = new EditedMediaItem.Builder(clip.item());
     if (clip.isImage) {
       eb.setDurationUs(clip.durationMs() * 1000L);
@@ -2146,6 +2148,7 @@ public class MainActivity extends Activity {
   @Override
   protected void onStop() {
     super.onStop();
+        autoSave();
     if (player != null) player.pause();
     if (musicPlayer != null) musicPlayer.pause();
   }
