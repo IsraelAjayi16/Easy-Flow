@@ -1102,6 +1102,277 @@ public class MainActivity extends Activity {
     handler.post(ticker);
   }
 
+    // ---------- Text and saved projects ----------
+  private void addExtraControls(LinearLayout root) {
+    LinearLayout r = new LinearLayout(this);
+    r.setOrientation(LinearLayout.HORIZONTAL);
+    Button textBtn = new Button(this);
+    textBtn.setText("Text");
+    Button saveBtn = new Button(this);
+    saveBtn.setText("Save");
+    Button openBtn = new Button(this);
+    openBtn.setText("Projects");
+    r.addView(textBtn, half());
+    r.addView(saveBtn, half());
+    r.addView(openBtn, half());
+    root.addView(r, wrap());
+    textBtn.setOnClickListener(v -> editText());
+    saveBtn.setOnClickListener(v -> askSaveName());
+    openBtn.setOnClickListener(v -> showProjects());
+    handler.post(this::offerResume);
+  }
+
+  private void editText() {
+    if (selectedClip < 0 || selectedClip >= clips.size()) {
+      status.setText("Tap a clip in the timeline first.");
+      return;
+    }
+    final int index = selectedClip;
+    final Clip old = clips.get(index);
+    final float[] sizes = {0.05f, 0.07f, 0.11f};
+    final int[] colors = {Color.WHITE, Color.YELLOW, Color.RED, Color.BLACK, Color.parseColor("#673AB7")};
+
+    final android.widget.EditText input = new android.widget.EditText(this);
+    input.setHint("Type your text");
+    input.setSingleLine(true);
+    input.setText(old.text);
+    final Spinner pos = makeSpinner(new String[] {"Top", "Middle", "Bottom"});
+    pos.setSelection(old.textPos);
+    final Spinner size = makeSpinner(new String[] {"Small", "Medium", "Large"});
+    size.setSelection(indexOf(sizes, old.textSize));
+    final Spinner color = makeSpinner(new String[] {"White", "Yellow", "Red", "Black", "Purple"});
+    for (int i = 0; i < colors.length; i++) {
+      if (colors[i] == old.textColor) color.setSelection(i);
+    }
+
+    LinearLayout box = new LinearLayout(this);
+    box.setOrientation(LinearLayout.VERTICAL);
+    box.setPadding(40, 20, 40, 0);
+    box.addView(input, wrap());
+    box.addView(pos, wrap());
+    box.addView(size, wrap());
+    box.addView(color, wrap());
+
+    new android.app.AlertDialog.Builder(this)
+        .setTitle("Text on clip " + (index + 1))
+        .setView(box)
+        .setPositiveButton("Apply", (dialog, which) -> {
+          Clip n = old.withParams(old.speed, old.volume, old.pitch);
+          n.text = input.getText().toString().trim();
+          n.textPos = pos.getSelectedItemPosition();
+          n.textSize = sizes[size.getSelectedItemPosition()];
+          n.textColor = colors[color.getSelectedItemPosition()];
+          clips.set(index, n);
+          refreshTimeline();
+          status.setText("Text updated. It shows in the export.");
+        })
+        .setNeutralButton("Remove text", (dialog, which) -> {
+          Clip n = old.withParams(old.speed, old.volume, old.pitch);
+          n.text = "";
+          clips.set(index, n);
+          refreshTimeline();
+        })
+        .setNegativeButton("Cancel", null)
+        .show();
+  }
+
+  private void addTextOverlay(List<Effect> effects, Clip clip, int exportHeight) {
+    if (clip.text.isEmpty()) return;
+    int srcW = 1280;
+    int srcH = 720;
+    try {
+      if (clip.isImage) {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        try (InputStream in = getContentResolver().openInputStream(clip.uri)) {
+          BitmapFactory.decodeStream(in, null, o);
+        }
+        srcW = o.outWidth;
+        srcH = o.outHeight;
+      } else {
+        MediaMetadataRetriever m = new MediaMetadataRetriever();
+        m.setDataSource(this, clip.uri);
+        srcW = Integer.parseInt(m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
+        srcH = Integer.parseInt(m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
+        String rot = m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
+        if ("90".equals(rot) || "270".equals(rot)) {
+          int t = srcW;
+          srcW = srcH;
+          srcH = t;
+        }
+        m.release();
+      }
+    } catch (Exception e) {
+      // keep the default size
+    }
+    int frameH = exportHeight > 0 ? exportHeight : srcH;
+    int frameW = Math.max(1, frameH * srcW / Math.max(1, srcH));
+
+    Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+    p.setTypeface(Typeface.DEFAULT_BOLD);
+    p.setColor(clip.textColor);
+    p.setTextSize(frameH * clip.textSize);
+    float max = frameW * 0.9f;
+    float wide = p.measureText(clip.text);
+    if (wide > max) p.setTextSize(p.getTextSize() * max / wide);
+    p.setShadowLayer(p.getTextSize() * 0.12f, 0, 0,
+        clip.textColor == Color.BLACK ? Color.WHITE : Color.BLACK);
+
+    int pad = (int) (p.getTextSize() * 0.3f) + 2;
+    Bitmap bmp = Bitmap.createBitmap((int) p.measureText(clip.text) + pad * 2,
+        (int) (p.descent() - p.ascent()) + pad * 2, Bitmap.Config.ARGB_8888);
+    new Canvas(bmp).drawText(clip.text, pad, pad - p.ascent(), p);
+
+    float y = clip.textPos == 0 ? 0.75f : clip.textPos == 1 ? 0f : -0.75f;
+    androidx.media3.effect.OverlaySettings settings =
+        new androidx.media3.effect.OverlaySettings.Builder()
+            .setBackgroundFrameAnchor(0f, y)
+            .build();
+    androidx.media3.effect.TextureOverlay layer =
+        androidx.media3.effect.BitmapOverlay.createStaticBitmapOverlay(bmp, settings);
+    effects.add(new androidx.media3.effect.OverlayEffect(
+        com.google.common.collect.ImmutableList.of(layer)));
+  }
+
+  private File projectsDir() {
+    File dir = new File(getFilesDir(), "projects");
+    dir.mkdirs();
+    return dir;
+  }
+
+  // Asks Android to let the app open this file again after a restart
+  private void keepAccess(Uri uri) {
+    try {
+      getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    } catch (Exception e) {
+      // not every file source allows this
+    }
+  }
+
+  private boolean saveProject(File file) {
+    try {
+      org.json.JSONArray list = new org.json.JSONArray();
+      for (Clip c : clips) {
+        keepAccess(c.uri);
+        org.json.JSONObject o = new org.json.JSONObject();
+        o.put("uri", c.uri.toString()).put("start", c.srcStart).put("end", c.srcEnd);
+        o.put("image", c.isImage).put("speed", c.speed).put("volume", c.volume).put("pitch", c.pitch);
+        o.put("text", c.text).put("color", c.textColor).put("size", c.textSize).put("pos", c.textPos);
+        list.put(o);
+      }
+      org.json.JSONObject all = new org.json.JSONObject().put("clips", list);
+      if (music != null) {
+        keepAccess(music.uri);
+        org.json.JSONObject m = new org.json.JSONObject();
+        m.put("uri", music.uri.toString()).put("name", music.name).put("length", music.durationMs);
+        m.put("start", music.trimStart).put("end", music.trimEnd).put("offset", music.offsetMs);
+        m.put("speed", music.speed).put("volume", music.volume).put("pitch", music.pitch);
+        all.put("music", m);
+      }
+      try (java.io.FileOutputStream os = new java.io.FileOutputStream(file)) {
+        os.write(all.toString().getBytes("UTF-8"));
+      }
+      return true;
+    } catch (Exception e) {
+      status.setText("Could not save: " + e.getMessage());
+      return false;
+    }
+  }
+
+  private void loadProject(File file) {
+    try {
+      String json = new String(java.nio.file.Files.readAllBytes(file.toPath()), "UTF-8");
+      org.json.JSONObject all = new org.json.JSONObject(json);
+      org.json.JSONArray list = all.getJSONArray("clips");
+      List<Clip> loaded = new ArrayList<>();
+      for (int i = 0; i < list.length(); i++) {
+        org.json.JSONObject o = list.getJSONObject(i);
+        Clip c = new Clip(Uri.parse(o.getString("uri")), o.getLong("start"), o.getLong("end"),
+            o.getBoolean("image"), (float) o.getDouble("speed"),
+            (float) o.getDouble("volume"), (float) o.getDouble("pitch"));
+        c.text = o.optString("text", "");
+        c.textColor = o.optInt("color", Color.WHITE);
+        c.textSize = (float) o.optDouble("size", 0.07);
+        c.textPos = o.optInt("pos", 2);
+        loaded.add(c);
+      }
+      Music newMusic = null;
+      org.json.JSONObject m = all.optJSONObject("music");
+      if (m != null) {
+        newMusic = new Music(Uri.parse(m.getString("uri")), m.getString("name"), m.getLong("length"),
+            m.getLong("start"), m.getLong("end"), m.getLong("offset"),
+            (float) m.getDouble("speed"), (float) m.getDouble("volume"),
+            (float) m.getDouble("pitch"));
+      }
+      stopAudition();
+      releasePlayer();
+      clips.clear();
+      clips.addAll(loaded);
+      music = newMusic;
+      musicSelected = false;
+      pendingPick = false;
+      previewIsImage = false;
+      imageView.setVisibility(View.GONE);
+      videoUri = null;
+      selectedClip = -1;
+      refreshTimeline();
+      status.setText("Project loaded. Press Play.");
+    } catch (Exception e) {
+      status.setText("Could not open the project: " + e.getMessage());
+    }
+  }
+
+  private void askSaveName() {
+    if (clips.isEmpty()) {
+      status.setText("Add a clip before saving.");
+      return;
+    }
+    final android.widget.EditText input = new android.widget.EditText(this);
+    input.setSingleLine(true);
+    input.setText("My edit");
+    new android.app.AlertDialog.Builder(this)
+        .setTitle("Save project")
+        .setView(input)
+        .setPositiveButton("Save", (dialog, which) -> {
+          String name = input.getText().toString().trim().replace("/", "-");
+          if (name.isEmpty()) name = "My edit";
+          if (saveProject(new File(projectsDir(), name + ".json"))) {
+            status.setText("Saved: " + name);
+          }
+        })
+        .setNegativeButton("Cancel", null)
+        .show();
+  }
+
+  private void showProjects() {
+    final File[] files = projectsDir().listFiles();
+    if (files == null || files.length == 0) {
+      status.setText("No saved projects yet.");
+      return;
+    }
+    String[] names = new String[files.length];
+    for (int i = 0; i < files.length; i++) names[i] = files[i].getName().replace(".json", "");
+    new android.app.AlertDialog.Builder(this)
+        .setTitle("My projects")
+        .setItems(names, (dialog, which) -> loadProject(files[which]))
+        .setNegativeButton("Close", null)
+        .show();
+  }
+
+  private void autoSave() {
+    if (!clips.isEmpty()) saveProject(new File(projectsDir(), "Autosave.json"));
+  }
+
+  private void offerResume() {
+    File auto = new File(projectsDir(), "Autosave.json");
+    if (!auto.exists() || !clips.isEmpty()) return;
+    new android.app.AlertDialog.Builder(this)
+        .setTitle("Resume your last edit?")
+        .setPositiveButton("Resume", (dialog, which) -> loadProject(auto))
+        .setNegativeButton("Start fresh", null)
+        .show();
+  }
+  
   // ---------- Phone encoder limits ----------
   private void readLimits() {
     try {
