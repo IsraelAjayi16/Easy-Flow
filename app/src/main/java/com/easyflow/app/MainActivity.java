@@ -774,6 +774,7 @@ public class MainActivity extends Activity {
         playBtn.setText("Play");
         timeline.setPlayhead(-1, 0f);
       }
+      syncPreview();
       handler.postDelayed(this, 100);
     }
   };
@@ -816,6 +817,7 @@ public class MainActivity extends Activity {
     timeText.setText("0.00s / 0.00s");
     timeText.setTextSize(12);
     timeText.setPadding(24, 4, 24, 0);
+    timeText.setVisibility(View.GONE);
     root.addView(timeText, wrap());
 
     seekBar = new SeekBar(this);
@@ -1373,6 +1375,57 @@ public class MainActivity extends Activity {
         .setPositiveButton("Resume", (dialog, which) -> loadProject(auto))
         .setNegativeButton("Start fresh", null)
         .show();
+  }
+
+    private TextView previewText;
+
+  private void syncPreview() {
+    FrameLayout frame = (FrameLayout) playerView.getParent();
+    if (previewText == null) {
+      previewText = new TextView(this);
+      previewText.setTypeface(Typeface.DEFAULT_BOLD);
+      previewText.setGravity(Gravity.CENTER);
+      frame.addView(previewText, new FrameLayout.LayoutParams(-1, -2));
+    }
+    Clip c = null;
+    if (!musicSelected && sequenceMode && player != null) {
+      int i = player.getCurrentMediaItemIndex();
+      if (i < seqMap.size() && seqMap.get(i) < clips.size()) c = clips.get(seqMap.get(i));
+    } else if (!musicSelected && !pendingPick && selectedClip >= 0 && selectedClip < clips.size()) {
+      c = clips.get(selectedClip);
+    }
+    if (c == null || c.text.isEmpty()) {
+      previewText.setVisibility(View.GONE);
+    } else {
+      previewText.setVisibility(View.VISIBLE);
+      previewText.setText(c.text);
+      previewText.setTextColor(c.textColor);
+      previewText.setShadowLayer(6, 0, 0, c.textColor == Color.BLACK ? Color.WHITE : Color.BLACK);
+      previewText.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, frame.getHeight() * c.textSize);
+      FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) previewText.getLayoutParams();
+      lp.gravity = c.textPos == 0 ? Gravity.TOP : c.textPos == 1 ? Gravity.CENTER_VERTICAL : Gravity.BOTTOM;
+      previewText.setLayoutParams(lp);
+    }
+
+    if (musicSelected) return;
+    boolean playing = sequenceMode && player != null && player.isPlaying();
+    long rel = music == null ? -1 : playheadTlMs - music.offsetMs;
+    long pos = music == null ? 0 : music.trimStart + (long) (rel * music.speed);
+    if (!playing || rel < 0 || pos >= music.trimEnd) {
+      stopAudition();
+      return;
+    }
+    MediaItem now = musicPlayer == null ? null : musicPlayer.getCurrentMediaItem();
+    if (now == null || now.localConfiguration == null || !now.localConfiguration.uri.equals(music.uri)) {
+      loadMusicAudition();
+    }
+    if (!musicPlayer.getPlayWhenReady()) {
+      applyMusicParams();
+      musicPlayer.seekTo(pos);
+      musicPlayer.play();
+    } else if (Math.abs(musicPlayer.getCurrentPosition() - pos) > 600) {
+      musicPlayer.seekTo(pos);
+    }
   }
   
   // ---------- Phone encoder limits ----------
