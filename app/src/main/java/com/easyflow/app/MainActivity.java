@@ -708,7 +708,11 @@ public class MainActivity extends Activity {
         ovPercent.setText("...");
       }
       long s = (System.currentTimeMillis() - exportStart) / 1000;
-      ovTime.setText("Time: " + s + "s");
+           String eta = "";
+      if (st == Transformer.PROGRESS_STATE_AVAILABLE && holder.progress >= 5) {
+        eta = "   |   about " + (s * (100 - holder.progress) / holder.progress) + "s left";
+      }
+      ovTime.setText("Time: " + s + "s" + eta);
       handler.postDelayed(this, 300);
     }
   };
